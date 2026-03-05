@@ -1,73 +1,124 @@
-# React + TypeScript + Vite
+# Vite Extracted i18n Plugin
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+This project includes a Vite plugin that extracts literal-first translation calls and exposes a Vite-native consumer runtime via `virtual:i18n`.
 
-Currently, two official plugins are available:
+## Highlights
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- Extracts `t('...')` calls where the first argument is a static string literal.
+- Generates deterministic keys using FormatJS-style hashing: `[sha512:contenthash:base64:6]`.
+- Syncs `locales/*.json` on startup and on file changes.
+- Adds missing keys and removes unused keys.
+- Backfills new or empty locale files with `newLocaleFill` strategy (`copy-source` or `empty`).
+- Exposes a callable virtual runtime (`virtual:i18n`) with async locale switching.
+- Lazy-loads non-default locale dictionaries on demand.
+- Pushes locale HMR updates to the browser without full reload for regular dictionary edits.
+- Exposes adapter modules for React, Preact, Vue, Svelte, and Solid.
 
-## React Compiler
+## Plugin setup
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Configured in `vite.config.ts`:
 
-## Expanding the ESLint configuration
+```ts
+import { extractedI18nPlugin } from './plugins/extracted-i18n'
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+extractedI18nPlugin({
+  localesDir: 'locales',
+  sourceLocale: 'en',
+  defaultLocale: 'en',
+  include: ['src/**/*.{js,jsx,ts,tsx}'],
+  removeUnused: true,
+  newLocaleFill: 'empty', // or 'copy-source'
+  jsx: true,
+  functions: ['t'],
+  descriptionTag: 'i18n',
+  catalogFormat: 'json',
+  debounceMs: 120,
+  verbose: true,
+})
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+`newLocaleFill` options:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+- `'copy-source'`: new keys are initialized with the source message.
+- `'empty'`: new keys are initialized with an empty string (`""`).
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Virtual runtime API
+
+```ts
+import { t } from 'virtual:i18n'
+
+t('Hello {name}', { name: 'Lucas' })
+
+await t.preload('pt')
+await t.setLocale('pt')
+
+const locale = t.getLocale()
+const locales = t.getAvailableLocales()
+
+const unsubscribe = t.subscribe(() => {
+  console.log('locale changed', t.getSnapshot())
+})
+unsubscribe()
+```
+
+Behavior:
+
+- `t(...)` is synchronous.
+- `setLocale` is async and atomic (UI notifications happen after dictionary load + swap).
+- Fallback chain is: active locale dictionary -> source locale dictionary -> original message literal.
+- On `setLocale` load failure, locale remains unchanged and the promise rejects.
+
+## Adapter modules
+
+Use framework-specific wrappers when you want automatic reactivity:
+
+- `virtual:i18n/react`
+- `virtual:i18n/preact`
+- `virtual:i18n/vue`
+- `virtual:i18n/svelte`
+- `virtual:i18n/solid`
+
+React example:
+
+```tsx
+import { useI18n } from 'virtual:i18n/react'
+
+function Component() {
+  const { t, locale, setLocale } = useI18n()
+
+  return (
+    <button onClick={() => void setLocale(locale === 'en' ? 'fr' : 'en')}>
+      {t('Switch locale')}
+    </button>
+  )
+}
+```
+
+## Description metadata
+
+Use a leading comment right above a `t(...)` call:
+
+```ts
+/* i18n: Label used in checkout total button */
+const label = t('Checkout total')
+```
+
+The description is saved in `locales/.extracted-meta.json`.
+
+## HMR behavior
+
+- Editing an active locale file updates rendered strings via live patch + notify.
+- Editing an inactive locale file updates cache but does not notify current subscribers.
+- Adding/removing locale files triggers virtual module invalidation and reload.
+
+## Data files
+
+- `locales/<locale>.json`
+- `locales/.extracted-meta.json`
+
+## Run
+
+```bash
+bun install
+bun run dev
 ```

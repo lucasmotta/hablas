@@ -1,10 +1,15 @@
-import { useState } from 'react'
-import reactLogo from './assets/react.svg'
-import viteLogo from '/vite.svg'
-import './App.css'
+import { useState } from "react";
+import reactLogo from "./assets/react.svg";
+import viteLogo from "/vite.svg";
+import "./App.css";
+import { useI18n } from "virtual:i18n/react";
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [count, setCount] = useState(0);
+  const { t, locale, setLocale, availableLocales } = useI18n();
+
+  /* i18n: Label used in the counter button */
+  const counterLabel = t("count is {count}", { count });
 
   return (
     <>
@@ -16,20 +21,32 @@ function App() {
           <img src={reactLogo} className="logo react" alt="React logo" />
         </a>
       </div>
-      <h1>Vite + React</h1>
+      <h1>{t("Vite + React")}</h1>
+      <p>{t("Current locale: {locale}", { locale })}</p>
+      <p>{t("Hi bob")}</p>
       <div className="card">
-        <button onClick={() => setCount((count) => count + 1)}>
-          count is {count}
+        <button onClick={() => setCount((current) => current + 1)}>
+          {counterLabel}
         </button>
-        <p>
-          Edit <code>src/App.tsx</code> and save to test HMR
-        </p>
+
+        <select value={locale} onChange={(e) => setLocale(e.target.value)}>
+          {availableLocales.map((locale) => (
+            <option key={locale} value={locale}>
+              {locale}
+            </option>
+          ))}
+        </select>
+
+        <p>{t("Edit {file} and save to test HMR", { file: "src/App.tsx" })}</p>
       </div>
       <p className="read-the-docs">
-        Click on the Vite and React logos to learn more
+        {t("Click on the {vite} and {react} logos to learn more", {
+          vite: "Vite",
+          react: (value) => <a href="#">{value.toUpperCase()}</a>,
+        })}
       </p>
     </>
-  )
+  );
 }
 
-export default App
+export default App;

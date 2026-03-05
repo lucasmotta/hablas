@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "entries": {
+    "G/g+Jf": {
+      "sourceMessage": "count is {count}",
+      "description": "Label used in the counter button",
+      "placeholders": [
+        "count"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 12,
+          "column": 24
+        }
+      ]
+    },
+    "jIj2OQ": {
+      "sourceMessage": "Click on the {vite} and {react} logos to learn more",
+      "placeholders": [
+        "react",
+        "vite"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 43,
+          "column": 10
+        }
+      ]
+    },
+    "oAAo/M": {
+      "sourceMessage": "Current locale: {locale}",
+      "placeholders": [
+        "locale"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 25,
+          "column": 11
+        }
+      ]
+    },
+    "p88n0U": {
+      "sourceMessage": "Edit {file} and save to test HMR",
+      "placeholders": [
+        "file"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 40,
+          "column": 13
+        }
+      ]
+    },
+    "vzNgX4": {
+      "sourceMessage": "Hi bob",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 26,
+          "column": 11
+        }
+      ]
+    },
+    "xqUHYI": {
+      "sourceMessage": "Vite + React",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 24,
+          "column": 12
+        }
+      ]
+    }
+  }
+}

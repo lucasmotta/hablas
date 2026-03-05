@@ -9,7 +9,7 @@ function App() {
   const locale = localeSignal.value;
 
   /* i18n: Label used in the counter button */
-  const counterLabel = t("count is {count}", { count });
+  const counterLabel = t("Count is {count}", { count });
 
   return (
     <>
@@ -21,15 +21,15 @@ function App() {
           <img src={reactLogo} className="logo react" alt="React logo" />
         </a>
       </div>
-      <h1>{t("Vite + React")}</h1>
-      <p>{t("Current locale: {locale}", { locale })}</p>
-      <p>{t("This is a new string")}</p>
+      <h1>{t("Vite + React!")}</h1>
+      <p>{t("Double count is {count}", { count: count * 2 })}</p>
       <div className="card">
         <button onClick={() => setCount((current) => current + 1)}>
           {counterLabel}
         </button>
 
         <select
+          name="locale"
           value={locale}
           onChange={(e) => void t.setLocale(e.target.value)}
         >

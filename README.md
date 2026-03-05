@@ -28,6 +28,7 @@ extractedI18nPlugin({
   include: ['src/**/*.{js,jsx,ts,tsx}'],
   removeUnused: true,
   newLocaleFill: 'empty', // or 'copy-source'
+  autoTranslate: false, // or { aiGatewayApiKey, aiModel }
   jsx: true,
   functions: ['t'],
   descriptionTag: 'i18n',
@@ -41,6 +42,56 @@ extractedI18nPlugin({
 
 - `'copy-source'`: new keys are initialized with the source message.
 - `'empty'`: new keys are initialized with an empty string (`""`).
+
+## Auto-translation
+
+Enable auto-translation with:
+
+```ts
+extractedI18nPlugin({
+  // ...
+  autoTranslate: {
+    aiGatewayApiKey: env.AI_GATEWAY_API_KEY,
+    aiModel: env.AI_MODEL,
+  },
+})
+```
+
+`false` is the default and disables auto-translation.
+
+Example with Vite `loadEnv`:
+
+```ts
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+
+  return {
+    plugins: [
+      extractedI18nPlugin({
+        // ...
+        autoTranslate:
+          env.AI_GATEWAY_API_KEY && env.AI_MODEL
+            ? {
+                aiGatewayApiKey: env.AI_GATEWAY_API_KEY,
+                aiModel: env.AI_MODEL,
+              }
+            : false,
+      }),
+    ],
+  }
+})
+```
+
+Behavior:
+
+- Runs in dev and build.
+- Skips when `CI` is `"true"` or `"1"`.
+- Translates all non-source locales.
+- On process startup (dev) and on build, scans all locales and fills any empty/missing values.
+- Uses changed source keys plus new-locale backfill keys.
+- Never overwrites non-empty locale values.
+- Uses per-locale chunked requests (120 items per chunk, concurrency 2).
+- Enforces placeholder preservation (for example `{name}`).
 
 ## Virtual runtime API
 
@@ -78,6 +129,8 @@ Use framework-specific wrappers when you want automatic reactivity:
 - `virtual:i18n/vue`
 - `virtual:i18n/svelte`
 - `virtual:i18n/solid`
+
+Full adapter documentation: [docs/adapters/README.md](./docs/adapters/README.md)
 
 React example:
 

@@ -3,10 +3,18 @@ import { promises as fs } from 'node:fs'
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite'
 import * as ts from 'typescript'
 import { extractPlaceholders, messageToKey } from '../src/i18n/message-key'
+import {
+  type AutoTranslateBatchInput,
+  type AutoTranslateSkip,
+  type AutoTranslateSkipReason,
+  translateLocaleBatch,
+} from './auto-translate'
 
 const PREFIX = '[vite-i18n-extract]'
 const META_FILENAME = '.extracted-meta.json'
 const DEFAULT_INCLUDE = ['src/**/*.{js,jsx,ts,tsx}']
+const AUTO_TRANSLATE_CHUNK_SIZE = 120
+const AUTO_TRANSLATE_CONCURRENCY = 2
 
 const VIRTUAL_PUBLIC_ID = 'virtual:i18n'
 const VIRTUAL_INTERNAL_ID = '\0virtual:i18n'
@@ -27,6 +35,13 @@ type CatalogFormat = 'json'
 
 type NewLocaleFill = 'copy-source' | 'empty'
 
+export interface AutoTranslateConfig {
+  aiGatewayApiKey: string
+  aiModel: string
+}
+
+type AutoTranslateOption = false | AutoTranslateConfig
+
 export interface ExtractedI18nOptions {
   localesDir?: string
   sourceLocale?: string
@@ -34,6 +49,7 @@ export interface ExtractedI18nOptions {
   include?: string[]
   removeUnused?: boolean
   newLocaleFill?: NewLocaleFill
+  autoTranslate?: AutoTranslateOption
   jsx?: boolean
   functions?: string[]
   descriptionTag?: string
@@ -49,6 +65,7 @@ interface RequiredOptions {
   include: string[]
   removeUnused: boolean
   newLocaleFill: NewLocaleFill
+  autoTranslate: AutoTranslateOption
   jsx: boolean
   functions: string[]
   descriptionTag: string
@@ -101,6 +118,11 @@ interface SyncReport {
   updated: UpdatedEvent[]
   backfilled: BackfilledLocale[]
   localesTouched: number
+  autoTranslateRequested: number
+  autoTranslateApplied: number
+  autoTranslateSkipped: number
+  autoTranslateFailed: number
+  autoTranslateStaleDiscarded: number
 }
 
 interface DynamicWarning {
@@ -122,6 +144,16 @@ interface LocaleSyncResult {
   localesTouched: number
   backfilled: BackfilledLocale[]
   changedLocales: Map<string, Record<string, string>>
+  localeEntries: LocaleEntry[]
+  localeRecords: Map<string, Record<string, string>>
+}
+
+interface AutoTranslateSummary {
+  requested: number
+  applied: number
+  skipped: number
+  failed: number
+  staleDiscarded: number
 }
 
 function adapterPublicId(adapter: AdapterName): string {
@@ -186,6 +218,7 @@ function normalizeOptions(options: ExtractedI18nOptions | undefined): RequiredOp
     include: ensureArray(options?.include, DEFAULT_INCLUDE),
     removeUnused: options?.removeUnused ?? true,
     newLocaleFill: options?.newLocaleFill ?? 'copy-source',
+    autoTranslate: options?.autoTranslate ?? false,
     jsx: options?.jsx ?? false,
     functions: ensureArray(options?.functions, ['t']),
     descriptionTag: options?.descriptionTag ?? 'i18n',
@@ -510,6 +543,32 @@ function valuesAreEqual(left: string, right: string): boolean {
   return left.trimEnd() === right.trimEnd()
 }
 
+function hasNonEmptyValue(value: string | undefined): boolean {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isCiEnvironment(value: string | undefined): boolean {
+  if (!value) {
+    return false
+  }
+
+  return value === 'true' || value === '1'
+}
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  if (items.length === 0) {
+    return []
+  }
+
+  const chunks: T[][] = []
+
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size))
+  }
+
+  return chunks
+}
+
 function toRootImportPath(filePath: string, rootDirectory: string): string {
   const relativePath = toPosixPath(path.relative(rootDirectory, filePath))
   return `/${relativePath}`
@@ -547,11 +606,12 @@ export function extractedI18nPlugin(
   let rerunRequested = false
   let hasSyncedAtLeastOnce = false
   let pendingVirtualReload = false
+  let latestRequestedSyncVersion = 0
 
   const recentlyWrittenFiles = new Map<string, number>()
   const warnedDynamicCallsites = new Set<string>()
+  const warnedAutoTranslateMessages = new Set<string>()
   let previousCalls = new Map<string, ExtractedCall>()
-  let previousCatalog = new Map<string, CatalogEntry>()
 
   const loggerInfo = (message: string): void => {
     config.logger.info(`${PREFIX} ${message}`)
@@ -560,6 +620,14 @@ export function extractedI18nPlugin(
   const loggerWarn = (message: string): void => {
     config.logger.warn(`${PREFIX} ${message}`)
   }
+
+  const requestSyncVersion = (): number => {
+    latestRequestedSyncVersion += 1
+    return latestRequestedSyncVersion
+  }
+
+  const isCurrentSyncVersion = (syncVersion: number): boolean =>
+    syncVersion === latestRequestedSyncVersion
 
   const markWritten = (filePath: string): void => {
     recentlyWrittenFiles.set(filePath, Date.now())
@@ -892,6 +960,7 @@ export function extractedI18nPlugin(
     let localesTouched = 0
     const backfilled: BackfilledLocale[] = []
     const changedLocales = new Map<string, Record<string, string>>()
+    const localeRecords = new Map<string, Record<string, string>>()
 
     const catalogEntries = [...catalog.values()].sort((left, right) =>
       left.key.localeCompare(right.key),
@@ -935,6 +1004,7 @@ export function extractedI18nPlugin(
       }
 
       const sortedRecord = sortObjectByKeys(nextRecord)
+      localeRecords.set(localeEntry.locale, sortedRecord)
       const nextContent = `${JSON.stringify(sortedRecord, null, 2)}\n`
 
       const changed = await writeIfChanged(localeEntry.filePath, nextContent)
@@ -952,6 +1022,8 @@ export function extractedI18nPlugin(
       localesTouched,
       backfilled,
       changedLocales,
+      localeEntries,
+      localeRecords,
     }
   }
 
@@ -1004,18 +1076,25 @@ export function extractedI18nPlugin(
       report.added.length > 0 ||
       report.updated.length > 0 ||
       report.removed.length > 0 ||
-      report.backfilled.length > 0
+      report.backfilled.length > 0 ||
+      report.autoTranslateRequested > 0 ||
+      report.autoTranslateApplied > 0 ||
+      report.autoTranslateSkipped > 0 ||
+      report.autoTranslateFailed > 0 ||
+      report.autoTranslateStaleDiscarded > 0
 
     if (hasChanges) {
       loggerInfo(
         `${colorize('= sync', 'cyan')}: added ${report.added.length}, updated ${report.updated.length}, removed ${report.removed.length}, locales touched ${report.localesTouched}`,
       )
+
     }
   }
 
   const computeSyncReport = (
     nextCalls: Map<string, ExtractedCall>,
     nextCatalog: Map<string, CatalogEntry>,
+    sourceBeforeRecord: Record<string, string>,
   ): SyncReport => {
     const updated: UpdatedEvent[] = []
     const updatedOldKeys = new Set<string>()
@@ -1052,14 +1131,14 @@ export function extractedI18nPlugin(
       return left.column - right.column
     })
 
-    const previousKeys = new Set(previousCatalog.keys())
+    const sourceBeforeKeys = new Set(Object.keys(sourceBeforeRecord))
     const nextKeys = new Set(nextCatalog.keys())
 
     const added: CatalogEntry[] = []
     const removed: CatalogEntry[] = []
 
     for (const key of nextKeys) {
-      if (!previousKeys.has(key) && !updatedNewKeys.has(key)) {
+      if (!sourceBeforeKeys.has(key) && !updatedNewKeys.has(key)) {
         const entry = nextCatalog.get(key)
         if (entry) {
           added.push(entry)
@@ -1067,11 +1146,15 @@ export function extractedI18nPlugin(
       }
     }
 
-    for (const key of previousKeys) {
-      if (!nextKeys.has(key) && !updatedOldKeys.has(key)) {
-        const entry = previousCatalog.get(key)
-        if (entry) {
-          removed.push(entry)
+    if (options.removeUnused) {
+      for (const key of sourceBeforeKeys) {
+        if (!nextKeys.has(key) && !updatedOldKeys.has(key)) {
+          removed.push({
+            key,
+            sourceMessage: sourceBeforeRecord[key] ?? '',
+            placeholders: extractPlaceholders(sourceBeforeRecord[key] ?? ''),
+            references: [],
+          })
         }
       }
     }
@@ -1085,7 +1168,415 @@ export function extractedI18nPlugin(
       updated,
       backfilled: [],
       localesTouched: 0,
+      autoTranslateRequested: 0,
+      autoTranslateApplied: 0,
+      autoTranslateSkipped: 0,
+      autoTranslateFailed: 0,
+      autoTranslateStaleDiscarded: 0,
     }
+  }
+
+  const runWithConcurrency = async <T>(
+    items: T[],
+    limit: number,
+    worker: (item: T) => Promise<void>,
+  ): Promise<void> => {
+    if (items.length === 0) {
+      return
+    }
+
+    let cursor = 0
+    const runnerCount = Math.min(Math.max(limit, 1), items.length)
+    const runners = Array.from({ length: runnerCount }, async () => {
+      while (cursor < items.length) {
+        const currentIndex = cursor
+        cursor += 1
+        await worker(items[currentIndex])
+      }
+    })
+
+    await Promise.all(runners)
+  }
+
+  const mergeChangedLocales = (
+    target: Map<string, Record<string, string>>,
+    source: Map<string, Record<string, string>>,
+  ): void => {
+    for (const [locale, record] of source) {
+      target.set(locale, record)
+    }
+  }
+
+  const getAutoTranslateConfig = (): AutoTranslateConfig | null => {
+    if (!options.autoTranslate) {
+      return null
+    }
+
+    if (isCiEnvironment(process.env.CI)) {
+      if (!warnedAutoTranslateMessages.has('ci-skip')) {
+        warnedAutoTranslateMessages.add('ci-skip')
+        loggerWarn('Auto-translation skipped in CI environment.')
+      }
+      return null
+    }
+
+    const apiKey = options.autoTranslate.aiGatewayApiKey?.trim()
+    const model = options.autoTranslate.aiModel?.trim()
+
+    if (!apiKey || !model) {
+      if (!warnedAutoTranslateMessages.has('missing-env')) {
+        warnedAutoTranslateMessages.add('missing-env')
+        loggerWarn(
+          'Auto-translation disabled: provide autoTranslate.aiGatewayApiKey and autoTranslate.aiModel.',
+        )
+      }
+      return null
+    }
+
+    if (options.verbose && !warnedAutoTranslateMessages.has('enabled')) {
+      warnedAutoTranslateMessages.add('enabled')
+      loggerInfo(`${colorize('> ai-ready', 'cyan')} model ${model}`)
+    }
+
+    return {
+      aiGatewayApiKey: apiKey,
+      aiModel: model,
+    }
+  }
+
+  const logAutoTranslateVerbose = (message: string): void => {
+    if (!options.verbose) {
+      return
+    }
+
+    loggerInfo(message)
+  }
+
+  const collectAutoTranslateCandidates = (
+    report: SyncReport,
+    catalog: Map<string, CatalogEntry>,
+    localeSyncResult: LocaleSyncResult,
+    fullSweep: boolean,
+  ): Map<LocaleEntry, AutoTranslateBatchInput['items']> => {
+    const changedKeys = new Set<string>([
+      ...report.added.map((entry) => entry.key),
+      ...report.updated.map((entry) => entry.newKey),
+    ])
+    const backfilledLocales = new Set(report.backfilled.map((entry) => entry.locale))
+    const catalogEntries = [...catalog.values()].sort((left, right) =>
+      left.key.localeCompare(right.key),
+    )
+
+    const candidates = new Map<LocaleEntry, AutoTranslateBatchInput['items']>()
+
+    for (const localeEntry of localeSyncResult.localeEntries) {
+      if (localeEntry.locale === options.sourceLocale) {
+        continue
+      }
+
+      const localeRecord = localeSyncResult.localeRecords.get(localeEntry.locale) ?? {}
+      const localeItems: AutoTranslateBatchInput['items'] = []
+
+      if (fullSweep) {
+        for (const entry of catalogEntries) {
+          if (!hasNonEmptyValue(localeRecord[entry.key])) {
+            localeItems.push({
+              key: entry.key,
+              sourceMessage: entry.sourceMessage,
+              description: entry.description,
+              placeholders: entry.placeholders,
+            })
+          }
+        }
+
+        if (localeItems.length > 0) {
+          candidates.set(localeEntry, localeItems)
+        }
+        continue
+      }
+
+      if (backfilledLocales.has(localeEntry.locale)) {
+        for (const entry of catalogEntries) {
+          if (!hasNonEmptyValue(localeRecord[entry.key])) {
+            localeItems.push({
+              key: entry.key,
+              sourceMessage: entry.sourceMessage,
+              description: entry.description,
+              placeholders: entry.placeholders,
+            })
+          }
+        }
+      } else {
+        const keys = [...changedKeys].sort((left, right) => left.localeCompare(right))
+        for (const key of keys) {
+          const entry = catalog.get(key)
+          if (!entry) {
+            continue
+          }
+
+          if (!hasNonEmptyValue(localeRecord[key])) {
+            localeItems.push({
+              key: entry.key,
+              sourceMessage: entry.sourceMessage,
+              description: entry.description,
+              placeholders: entry.placeholders,
+            })
+          }
+        }
+      }
+
+      if (localeItems.length > 0) {
+        candidates.set(localeEntry, localeItems)
+      }
+    }
+
+    return candidates
+  }
+
+  const applyAutoTranslatedValues = async (
+    localeEntry: LocaleEntry,
+    translations: Map<string, string>,
+  ): Promise<{
+    applied: number
+    skippedNonEmpty: number
+    skippedMissingKey: number
+    changedRecord?: Record<string, string>
+  }> => {
+    if (translations.size === 0) {
+      return {
+        applied: 0,
+        skippedNonEmpty: 0,
+        skippedMissingKey: 0,
+      }
+    }
+
+    const parsed = await readLocaleRecord(localeEntry.filePath)
+    if (!parsed) {
+      return {
+        applied: 0,
+        skippedNonEmpty: 0,
+        skippedMissingKey: translations.size,
+      }
+    }
+
+    const nextRecord = { ...parsed.record }
+    let applied = 0
+    let skippedNonEmpty = 0
+    let skippedMissingKey = 0
+
+    for (const [key, value] of translations) {
+      if (!(key in nextRecord)) {
+        skippedMissingKey += 1
+        continue
+      }
+
+      if (hasNonEmptyValue(nextRecord[key])) {
+        skippedNonEmpty += 1
+        continue
+      }
+
+      nextRecord[key] = value
+      applied += 1
+    }
+
+    if (applied === 0) {
+      return {
+        applied,
+        skippedNonEmpty,
+        skippedMissingKey,
+      }
+    }
+
+    const sortedRecord = sortObjectByKeys(nextRecord)
+    const nextContent = `${JSON.stringify(sortedRecord, null, 2)}\n`
+    const changed = await writeIfChanged(localeEntry.filePath, nextContent)
+
+    return {
+      applied,
+      skippedNonEmpty,
+      skippedMissingKey,
+      changedRecord: changed ? sortedRecord : undefined,
+    }
+  }
+
+  const summarizeSkips = (
+    skipped: AutoTranslateSkip[],
+    reason: AutoTranslateSkipReason,
+  ): number => skipped.filter((entry) => entry.reason === reason).length
+
+  const runAutoTranslate = async (
+    syncVersion: number,
+    report: SyncReport,
+    catalog: Map<string, CatalogEntry>,
+    localeSyncResult: LocaleSyncResult,
+    fullSweep: boolean,
+  ): Promise<{ summary: AutoTranslateSummary; changedLocales: Map<string, Record<string, string>> }> => {
+    const autoTranslateConfig = getAutoTranslateConfig()
+    const changedLocales = new Map<string, Record<string, string>>()
+
+    if (!autoTranslateConfig) {
+      return {
+        summary: {
+          requested: 0,
+          applied: 0,
+          skipped: 0,
+          failed: 0,
+          staleDiscarded: 0,
+        },
+        changedLocales,
+      }
+    }
+
+    const candidates = collectAutoTranslateCandidates(
+      report,
+      catalog,
+      localeSyncResult,
+      fullSweep,
+    )
+
+    const targetLocales = localeSyncResult.localeEntries.filter(
+      (entry) => entry.locale !== options.sourceLocale,
+    ).length
+    logAutoTranslateVerbose(
+      `${colorize('> ai-start', 'cyan')} mode ${fullSweep ? 'full-sweep' : 'incremental'} locales ${targetLocales}`,
+    )
+
+    if (candidates.size === 0) {
+      logAutoTranslateVerbose(
+        `${colorize('= ai-idle', 'cyan')} no empty or missing translations to fill`,
+      )
+      return {
+        summary: {
+          requested: 0,
+          applied: 0,
+          skipped: 0,
+          failed: 0,
+          staleDiscarded: 0,
+        },
+        changedLocales,
+      }
+    }
+
+    interface AutoTranslateTask {
+      localeEntry: LocaleEntry
+      items: AutoTranslateBatchInput['items']
+      chunkIndex: number
+      chunkTotal: number
+    }
+
+    const tasks: AutoTranslateTask[] = []
+    let requested = 0
+
+    for (const [localeEntry, localeItems] of candidates) {
+      requested += localeItems.length
+      logAutoTranslateVerbose(
+        `${colorize('> ai-queued', 'cyan')} ${localeEntry.locale} (${localeItems.length} keys)`,
+      )
+
+      const chunks = chunkArray(localeItems, AUTO_TRANSLATE_CHUNK_SIZE)
+      chunks.forEach((chunk, index) => {
+        tasks.push({
+          localeEntry,
+          items: chunk,
+          chunkIndex: index + 1,
+          chunkTotal: chunks.length,
+        })
+      })
+    }
+
+    const summary: AutoTranslateSummary = {
+      requested,
+      applied: 0,
+      skipped: 0,
+      failed: 0,
+      staleDiscarded: 0,
+    }
+
+    await runWithConcurrency(tasks, AUTO_TRANSLATE_CONCURRENCY, async (task) => {
+      const chunkSize = task.items.length
+
+      if (!isCurrentSyncVersion(syncVersion)) {
+        summary.staleDiscarded += chunkSize
+        logAutoTranslateVerbose(
+          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} (stale)`,
+        )
+        return
+      }
+
+      let translated: Awaited<ReturnType<typeof translateLocaleBatch>>
+      try {
+        translated = await translateLocaleBatch({
+          sourceLocale: options.sourceLocale,
+          targetLocale: task.localeEntry.locale,
+          aiGatewayApiKey: autoTranslateConfig.aiGatewayApiKey,
+          aiModel: autoTranslateConfig.aiModel,
+          items: task.items,
+        })
+      } catch (error) {
+        summary.failed += chunkSize
+        loggerWarn(
+          `ai-failed ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal}: ${error instanceof Error ? error.message : 'unknown error'}`,
+        )
+        return
+      }
+
+      if (!isCurrentSyncVersion(syncVersion)) {
+        summary.staleDiscarded += chunkSize
+        logAutoTranslateVerbose(
+          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} (stale)`,
+        )
+        return
+      }
+
+      const placeholderMismatchCount = summarizeSkips(
+        translated.skipped,
+        'placeholder-mismatch',
+      )
+      const missingOutputCount = summarizeSkips(translated.skipped, 'missing-output')
+      summary.skipped += translated.skipped.length
+
+      if (placeholderMismatchCount > 0) {
+        logAutoTranslateVerbose(
+          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} placeholder-mismatch ${placeholderMismatchCount}`,
+        )
+      }
+
+      if (missingOutputCount > 0) {
+        logAutoTranslateVerbose(
+          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} missing-output ${missingOutputCount}`,
+        )
+      }
+
+      const applied = await applyAutoTranslatedValues(task.localeEntry, translated.translations)
+      summary.applied += applied.applied
+      summary.skipped += applied.skippedNonEmpty + applied.skippedMissingKey
+
+      if (applied.skippedNonEmpty > 0) {
+        logAutoTranslateVerbose(
+          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} non-empty ${applied.skippedNonEmpty}`,
+        )
+      }
+
+      if (applied.skippedMissingKey > 0) {
+        logAutoTranslateVerbose(
+          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} missing-key ${applied.skippedMissingKey}`,
+        )
+      }
+
+      if (applied.changedRecord) {
+        changedLocales.set(task.localeEntry.locale, applied.changedRecord)
+      }
+
+      logAutoTranslateVerbose(
+        `${colorize('+ ai-translated', 'green')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} applied ${applied.applied}`,
+      )
+    })
+
+    logAutoTranslateVerbose(
+      `${colorize('= ai-pass', 'cyan')}: requested ${summary.requested}, applied ${summary.applied}, skipped ${summary.skipped}, failed ${summary.failed}, stale-discarded ${summary.staleDiscarded}`,
+    )
+
+    return { summary, changedLocales }
   }
 
   const publishLocaleUpdates = (changedLocales: Map<string, Record<string, string>>): void => {
@@ -1132,7 +1623,8 @@ export function extractedI18nPlugin(
     devServer.ws.send({ type: 'full-reload' })
   }
 
-  const sync = async (): Promise<void> => {
+  const sync = async (syncVersion: number): Promise<void> => {
+    const isInitialSyncPass = !hasSyncedAtLeastOnce
     const files = await collectSourceFiles()
     const nextCalls = new Map<string, ExtractedCall>()
     const dynamicWarnings: DynamicWarning[] = []
@@ -1159,11 +1651,34 @@ export function extractedI18nPlugin(
     }
 
     const nextCatalog = buildCatalog(nextCalls)
-    const report = computeSyncReport(nextCalls, nextCatalog)
+    const sourceLocalePath = path.join(localesDirectory, `${options.sourceLocale}.json`)
+    const sourceBeforeParsed = await readLocaleRecord(sourceLocalePath)
+    const sourceBeforeRecord = sourceBeforeParsed?.record ?? {}
+    const report = computeSyncReport(nextCalls, nextCatalog, sourceBeforeRecord)
 
     const localeSyncResult = await syncLocaleFiles(nextCatalog)
     report.backfilled = localeSyncResult.backfilled
     report.localesTouched = localeSyncResult.localesTouched
+
+    const autoTranslateResult = await runAutoTranslate(
+      syncVersion,
+      report,
+      nextCatalog,
+      localeSyncResult,
+      isInitialSyncPass,
+    )
+
+    report.autoTranslateRequested = autoTranslateResult.summary.requested
+    report.autoTranslateApplied = autoTranslateResult.summary.applied
+    report.autoTranslateSkipped = autoTranslateResult.summary.skipped
+    report.autoTranslateFailed = autoTranslateResult.summary.failed
+    report.autoTranslateStaleDiscarded =
+      autoTranslateResult.summary.staleDiscarded
+
+    mergeChangedLocales(
+      localeSyncResult.changedLocales,
+      autoTranslateResult.changedLocales,
+    )
 
     await syncMetaFile(nextCatalog)
 
@@ -1171,7 +1686,6 @@ export function extractedI18nPlugin(
     publishLocaleUpdates(localeSyncResult.changedLocales)
 
     previousCalls = nextCalls
-    previousCatalog = nextCatalog
     hasSyncedAtLeastOnce = true
 
     if (pendingVirtualReload) {
@@ -1180,7 +1694,9 @@ export function extractedI18nPlugin(
     }
   }
 
-  const runSync = async (): Promise<void> => {
+  const runSync = async (syncVersion: number): Promise<void> => {
+    const effectiveSyncVersion = Math.max(syncVersion, latestRequestedSyncVersion)
+
     if (isSyncing) {
       rerunRequested = true
       return
@@ -1189,7 +1705,7 @@ export function extractedI18nPlugin(
     isSyncing = true
 
     try {
-      await sync()
+      await sync(effectiveSyncVersion)
     } catch (error) {
       loggerWarn(
         `Sync failed: ${error instanceof Error ? error.message : 'unknown error'}`,
@@ -1199,7 +1715,7 @@ export function extractedI18nPlugin(
 
       if (rerunRequested) {
         rerunRequested = false
-        await runSync()
+        await runSync(latestRequestedSyncVersion)
       }
     }
   }
@@ -1209,8 +1725,9 @@ export function extractedI18nPlugin(
       clearTimeout(syncTimer)
     }
 
+    const syncVersion = requestSyncVersion()
     syncTimer = setTimeout(() => {
-      void runSync()
+      void runSync(syncVersion)
     }, options.debounceMs)
   }
 
@@ -1281,7 +1798,7 @@ export function extractedI18nPlugin(
       return
     }
 
-    await runSync()
+    await runSync(requestSyncVersion())
   }
 
   const createVirtualModuleCode = async (): Promise<string> => {
@@ -1326,8 +1843,11 @@ export function extractedI18nPlugin(
       loaderEntries,
       '}',
       '',
+      'const hmrLocale = import.meta.hot?.data?.i18nLocale',
+      `const initialLocale = typeof hmrLocale === "string" ? hmrLocale : ${JSON.stringify(defaultLocale)}`,
+      '',
       'const controller = createVirtualTranslatorController({',
-      `  initialLocale: ${JSON.stringify(defaultLocale)},`,
+      '  initialLocale,',
       `  sourceLocale: ${JSON.stringify(options.sourceLocale)},`,
       `  availableLocales: ${JSON.stringify(availableLocales)},`,
       `  jsx: ${options.jsx ? 'true' : 'false'},`,
@@ -1345,6 +1865,9 @@ export function extractedI18nPlugin(
       'export default t',
       '',
       'if (import.meta.hot) {',
+      '  import.meta.hot.dispose((data) => {',
+      '    data.i18nLocale = t.getLocale()',
+      '  })',
       `  import.meta.hot.on(${JSON.stringify(LOCALE_UPDATE_EVENT)}, (payload) => {`,
       '    if (!payload || typeof payload !== "object") {',
       '      return',
@@ -1593,7 +2116,7 @@ export function extractedI18nPlugin(
     },
     async buildStart() {
       if (config.command === 'build') {
-        await runSync()
+        await runSync(requestSyncVersion())
       }
     },
     configureServer(server) {

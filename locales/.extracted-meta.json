@@ -1,31 +1,6 @@
 {
   "version": 1,
   "entries": {
-    "dFRf4D": {
-      "sourceMessage": "This is a new string",
-      "placeholders": [],
-      "references": [
-        {
-          "file": "src/App.tsx",
-          "line": 26,
-          "column": 11
-        }
-      ]
-    },
-    "G/g+Jf": {
-      "sourceMessage": "count is {count}",
-      "description": "Label used in the counter button",
-      "placeholders": [
-        "count"
-      ],
-      "references": [
-        {
-          "file": "src/App.tsx",
-          "line": 12,
-          "column": 24
-        }
-      ]
-    },
     "jIj2OQ": {
       "sourceMessage": "Click on the {vite} and {react} logos to learn more",
       "placeholders": [
@@ -40,10 +15,24 @@
         }
       ]
     },
-    "oAAo/M": {
-      "sourceMessage": "Current locale: {locale}",
+    "mdwwWp": {
+      "sourceMessage": "Count is {count}",
+      "description": "Label used in the counter button",
       "placeholders": [
-        "locale"
+        "count"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 12,
+          "column": 24
+        }
+      ]
+    },
+    "O/XBh9": {
+      "sourceMessage": "Double count is {count}",
+      "placeholders": [
+        "count"
       ],
       "references": [
         {
@@ -66,8 +55,8 @@
         }
       ]
     },
-    "xqUHYI": {
-      "sourceMessage": "Vite + React",
+    "tYWAUR": {
+      "sourceMessage": "Vite + React!",
       "placeholders": [],
       "references": [
         {

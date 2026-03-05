@@ -93,6 +93,53 @@ declare module 'virtual:i18n/react' {
   export type { Translator }
 }
 
+declare module 'virtual:i18n/react-signals' {
+  import type { ReactNode } from 'react'
+  import type { Translator } from 'virtual:i18n'
+
+  interface SignalLike<T> {
+    value: T
+  }
+
+  type PrimitiveValue = string | number | boolean | null | undefined | Date
+  type InterpolationValue = PrimitiveValue | ((value: string) => ReactNode)
+
+  type PlaceholderNames<Message extends string> =
+    Message extends `${string}{${infer Placeholder}}${infer Rest}`
+      ? Placeholder | PlaceholderNames<Rest>
+      : never
+
+  type ValuesForMessage<Message extends string> = {
+    [K in PlaceholderNames<Message>]: InterpolationValue
+  }
+
+  type ValuesArg<Message extends string> =
+    [PlaceholderNames<Message>] extends [never]
+      ? [values?: Record<string, InterpolationValue>]
+      : [values: ValuesForMessage<Message>]
+
+  interface ReactSignalsTranslator {
+    <const Message extends string>(
+      message: Message,
+      ...args: ValuesArg<Message>
+    ): ReactNode
+    setLocale(locale: string): Promise<void>
+    preload(locale: string): Promise<void>
+    getLocale(): string
+    getAvailableLocales(): string[]
+    subscribe(listener: () => void): () => void
+    getSnapshot(): { locale: string; version: number }
+  }
+
+  export const t: ReactSignalsTranslator
+  export const snapshotSignal: SignalLike<{ locale: string; version: number }>
+  export const localeSignal: SignalLike<string>
+  export const versionSignal: SignalLike<number>
+  export const availableLocales: string[]
+  export default t
+  export type { Translator }
+}
+
 declare module 'virtual:i18n/preact' {
   import type { Translator } from 'virtual:i18n'
 

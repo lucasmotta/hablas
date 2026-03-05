@@ -12,7 +12,14 @@ const VIRTUAL_PUBLIC_ID = 'virtual:i18n'
 const VIRTUAL_INTERNAL_ID = '\0virtual:i18n'
 const LOCALE_UPDATE_EVENT = 'vite-i18n:locale-update'
 
-const ADAPTERS = ['react', 'preact', 'vue', 'svelte', 'solid'] as const
+const ADAPTERS = [
+  'react',
+  'react-signals',
+  'preact',
+  'vue',
+  'svelte',
+  'solid',
+] as const
 
 type AdapterName = (typeof ADAPTERS)[number]
 
@@ -1392,6 +1399,61 @@ export function extractedI18nPlugin(
         '    availableLocales: t.getAvailableLocales(),',
         '  }',
         '}',
+        '',
+      ].join('\n')
+    }
+
+    if (adapter === 'react-signals') {
+      return [
+        'import { signal } from "@preact/signals-react"',
+        'import { cloneElement, isValidElement } from "react"',
+        'import { t as baseT } from "virtual:i18n"',
+        '',
+        'const withStableKeys = (value) => {',
+        '  if (!Array.isArray(value)) {',
+        '    return value',
+        '  }',
+        '  return value.map((chunk, index) => {',
+        '    if (isValidElement(chunk)) {',
+        '      return cloneElement(chunk, { key: index })',
+        '    }',
+        '    return chunk',
+        '  })',
+        '}',
+        '',
+        'export const snapshotSignal = signal(baseT.getSnapshot())',
+        'export const localeSignal = signal(snapshotSignal.value.locale)',
+        'export const versionSignal = signal(snapshotSignal.value.version)',
+        'export const availableLocales = baseT.getAvailableLocales()',
+        '',
+        'const syncSnapshot = () => {',
+        '  const snapshot = baseT.getSnapshot()',
+        '  snapshotSignal.value = snapshot',
+        '  localeSignal.value = snapshot.locale',
+        '  versionSignal.value = snapshot.version',
+        '}',
+        '',
+        'const unsubscribe = baseT.subscribe(syncSnapshot)',
+        '',
+        'if (import.meta.hot) {',
+        '  import.meta.hot.dispose(() => {',
+        '    unsubscribe()',
+        '  })',
+        '}',
+        '',
+        'const t = ((message, values) => {',
+        '  versionSignal.value',
+        '  return withStableKeys(baseT(message, values))',
+        '})',
+        't.setLocale = baseT.setLocale',
+        't.preload = baseT.preload',
+        't.getLocale = baseT.getLocale',
+        't.getAvailableLocales = baseT.getAvailableLocales',
+        't.subscribe = baseT.subscribe',
+        't.getSnapshot = baseT.getSnapshot',
+        '',
+        'export { t }',
+        'export default t',
         '',
       ].join('\n')
     }

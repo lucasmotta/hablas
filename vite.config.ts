@@ -5,7 +5,11 @@ import { extractedI18nPlugin } from "./plugins/extracted-i18n";
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
-    react(),
+    react({
+      babel: {
+        plugins: ["module:@preact/signals-react-transform"],
+      },
+    }),
     extractedI18nPlugin({
       localesDir: "locales",
       sourceLocale: "en",

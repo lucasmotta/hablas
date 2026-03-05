@@ -1,6 +1,17 @@
 {
   "version": 1,
   "entries": {
+    "dFRf4D": {
+      "sourceMessage": "This is a new string",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 26,
+          "column": 11
+        }
+      ]
+    },
     "G/g+Jf": {
       "sourceMessage": "count is {count}",
       "description": "Label used in the counter button",
@@ -24,7 +35,7 @@
       "references": [
         {
           "file": "src/App.tsx",
-          "line": 43,
+          "line": 46,
           "column": 10
         }
       ]
@@ -50,19 +61,8 @@
       "references": [
         {
           "file": "src/App.tsx",
-          "line": 40,
+          "line": 43,
           "column": 13
-        }
-      ]
-    },
-    "vzNgX4": {
-      "sourceMessage": "Hi bob",
-      "placeholders": [],
-      "references": [
-        {
-          "file": "src/App.tsx",
-          "line": 26,
-          "column": 11
         }
       ]
     },

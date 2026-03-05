@@ -12,7 +12,7 @@ This project includes a Vite plugin that extracts literal-first translation call
 - Exposes a callable virtual runtime (`virtual:i18n`) with async locale switching.
 - Lazy-loads non-default locale dictionaries on demand.
 - Pushes locale HMR updates to the browser without full reload for regular dictionary edits.
-- Exposes adapter modules for React, Preact, Vue, Svelte, and Solid.
+- Exposes adapter modules for React, React Signals, Preact, Vue, Svelte, and Solid.
 
 ## Plugin setup
 
@@ -73,6 +73,7 @@ Behavior:
 Use framework-specific wrappers when you want automatic reactivity:
 
 - `virtual:i18n/react`
+- `virtual:i18n/react-signals`
 - `virtual:i18n/preact`
 - `virtual:i18n/vue`
 - `virtual:i18n/svelte`
@@ -92,6 +93,41 @@ function Component() {
     </button>
   )
 }
+```
+
+React Signals (no hook) example:
+
+```tsx
+import { availableLocales, localeSignal, t } from 'virtual:i18n/react-signals'
+
+function Component() {
+  const locale = localeSignal.value
+
+  return (
+    <>
+      <p>{t('Current locale: {locale}', { locale })}</p>
+      <select value={locale} onChange={(event) => void t.setLocale(event.target.value)}>
+        {availableLocales.map((candidate) => (
+          <option key={candidate} value={candidate}>
+            {candidate}
+          </option>
+        ))}
+      </select>
+    </>
+  )
+}
+```
+
+To make `.value` reads reactive without `useSignals`, enable the transform plugin in React:
+
+```ts
+import react from '@vitejs/plugin-react'
+
+react({
+  babel: {
+    plugins: ['module:@preact/signals-react-transform'],
+  },
+})
 ```
 
 ## Description metadata

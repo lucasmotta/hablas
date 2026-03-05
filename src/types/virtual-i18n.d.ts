@@ -1,38 +1,31 @@
 declare module 'virtual:i18n' {
   type PrimitiveValue = string | number | boolean | null | undefined | Date
-  type InterpolationValue = PrimitiveValue | ((value: string) => unknown)
-  type InterpolationValueFor<JSX extends boolean> = JSX extends false
-    ? PrimitiveValue
-    : InterpolationValue
+  type InterpolationValue = PrimitiveValue | ((value: string) => string)
 
   type PlaceholderNames<Message extends string> =
     Message extends `${string}{${infer Placeholder}}${infer Rest}`
       ? Placeholder | PlaceholderNames<Rest>
       : never
 
-  type ValuesForMessage<Message extends string, JSX extends boolean> = {
-    [K in PlaceholderNames<Message>]: InterpolationValueFor<JSX>
+  type ValuesForMessage<Message extends string> = {
+    [K in PlaceholderNames<Message>]: InterpolationValue
   }
 
-  type ValuesArg<Message extends string, JSX extends boolean> =
+  type ValuesArg<Message extends string> =
     [PlaceholderNames<Message>] extends [never]
-      ? [values?: Record<string, InterpolationValueFor<JSX>>]
-      : [values: ValuesForMessage<Message, JSX>]
-
-  type TranslatorReturn<JSX extends boolean> = JSX extends false
-    ? string
-    : string | unknown
+      ? [values?: Record<string, InterpolationValue>]
+      : [values: ValuesForMessage<Message>]
 
   interface Snapshot {
     locale: string
     version: number
   }
 
-  export interface Translator<JSX extends boolean = true> {
+  export interface Translator {
     <const Message extends string>(
       message: Message,
-      ...args: ValuesArg<Message, JSX>
-    ): TranslatorReturn<JSX>
+      ...args: ValuesArg<Message>
+    ): string
     setLocale(locale: string): Promise<void>
     preload(locale: string): Promise<void>
     getLocale(): string

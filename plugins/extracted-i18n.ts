@@ -1,422 +1,475 @@
-import path from 'node:path'
-import { promises as fs } from 'node:fs'
-import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite'
-import * as ts from 'typescript'
-import { extractPlaceholders, messageToKey } from '../src/i18n/message-key'
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import type { Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import * as ts from "typescript";
+import { extractPlaceholders, messageToKey } from "../src/i18n/message-key";
 import {
   type AutoTranslateBatchInput,
   type AutoTranslateSkip,
   type AutoTranslateSkipReason,
   translateLocaleBatch,
-} from './auto-translate'
+} from "./auto-translate";
 
-const PREFIX = '[vite-i18n-extract]'
-const META_FILENAME = '.extracted-meta.json'
-const DEFAULT_INCLUDE = ['src/**/*.{js,jsx,ts,tsx}']
-const AUTO_TRANSLATE_CHUNK_SIZE = 120
-const AUTO_TRANSLATE_CONCURRENCY = 2
+const PREFIX = "[hablas]";
+const META_FILENAME = ".extracted-meta.json";
+const DEFAULT_INCLUDE = ["src/**/*.{js,jsx,ts,tsx}"];
+const AUTO_TRANSLATE_CHUNK_SIZE = 120;
+const AUTO_TRANSLATE_CONCURRENCY = 2;
 
-const VIRTUAL_PUBLIC_ID = 'virtual:i18n'
-const VIRTUAL_INTERNAL_ID = '\0virtual:i18n'
-const LOCALE_UPDATE_EVENT = 'vite-i18n:locale-update'
+const VIRTUAL_PUBLIC_ID = "virtual:i18n";
+const VIRTUAL_INTERNAL_ID = "\0virtual:i18n";
+const LOCALE_UPDATE_EVENT = "vite-i18n:locale-update";
 
 const ADAPTERS = [
-  'react',
-  'react-signals',
-  'preact',
-  'vue',
-  'svelte',
-  'solid',
-] as const
+  "react",
+  "react-signals",
+  "preact",
+  "vue",
+  "svelte",
+  "solid",
+] as const;
 
-type AdapterName = (typeof ADAPTERS)[number]
-
-type CatalogFormat = 'json'
-
-type NewLocaleFill = 'copy-source' | 'empty'
+type AdapterName = (typeof ADAPTERS)[number];
 
 export interface AutoTranslateConfig {
-  aiGatewayApiKey: string
-  aiModel: string
+  /** Vercel AI Gateway API key used by AI SDK requests. */
+  aiGatewayApiKey: string;
+  /**
+   * AI Gateway model identifier.
+   *
+   * Example: `openai/gpt-4.1-mini`.
+   */
+  aiModel: string;
 }
 
-type AutoTranslateOption = false | AutoTranslateConfig
+type AutoTranslateOption = false | AutoTranslateConfig;
 
 export interface ExtractedI18nOptions {
-  localesDir?: string
-  sourceLocale?: string
-  defaultLocale?: string
-  include?: string[]
-  removeUnused?: boolean
-  newLocaleFill?: NewLocaleFill
-  autoTranslate?: AutoTranslateOption
-  jsx?: boolean
-  functions?: string[]
-  descriptionTag?: string
-  catalogFormat?: CatalogFormat
-  debounceMs?: number
-  verbose?: boolean
+  /**
+   * Directory that stores locale files and metadata sidecar.
+   *
+   * @default 'locales'
+   */
+  localesDir?: string;
+  /**
+   * Source locale code used as extraction source of truth.
+   *
+   * @default 'en'
+   */
+  sourceLocale?: string;
+  /**
+   * Initial runtime locale used by `virtual:i18n`.
+   *
+   * Falls back to `sourceLocale` when missing or unavailable.
+   *
+   * @default sourceLocale
+   */
+  defaultLocale?: string;
+  /**
+   * Glob patterns used to scan source files for translation calls.
+   *
+   * @default DEFAULT_INCLUDE
+   */
+  include?: string[];
+  /**
+   * Removes keys from locale files when no longer present in extracted source.
+   *
+   * @default true
+   */
+  removeUnused?: boolean;
+  /**
+   * Enables AI auto-translation.
+   *
+   * - `false`: disabled.
+   * - `{ aiGatewayApiKey, aiModel }`: enabled with explicit credentials/model.
+   *
+   * @default false
+   */
+  autoTranslate?: AutoTranslateOption;
+  /**
+   * Comment tag used to extract descriptions from leading comments.
+   *
+   * Example: `/* i18n: Save button label *\/`
+   *
+   * @default 'i18n'
+   */
+  descriptionTag?: string;
+  /**
+   * Debounce delay for watch-triggered sync runs.
+   *
+   * @default 120
+   */
+  debounceMs?: number;
+  /**
+   * Enables human-friendly sync and AI workflow logs.
+   *
+   * @default false
+   */
+  verbose?: boolean;
 }
 
 interface RequiredOptions {
-  localesDir: string
-  sourceLocale: string
-  defaultLocale: string
-  include: string[]
-  removeUnused: boolean
-  newLocaleFill: NewLocaleFill
-  autoTranslate: AutoTranslateOption
-  jsx: boolean
-  functions: string[]
-  descriptionTag: string
-  catalogFormat: CatalogFormat
-  debounceMs: number
-  verbose: boolean
+  localesDir: string;
+  sourceLocale: string;
+  defaultLocale: string;
+  include: string[];
+  removeUnused: boolean;
+  autoTranslate: AutoTranslateOption;
+  descriptionTag: string;
+  debounceMs: number;
+  verbose: boolean;
 }
 
 interface Reference {
-  file: string
-  line: number
-  column: number
+  file: string;
+  line: number;
+  column: number;
 }
 
 interface ExtractedCall {
-  callsite: string
-  file: string
-  line: number
-  column: number
-  message: string
-  key: string
-  description?: string
-  placeholders: string[]
+  callsite: string;
+  file: string;
+  line: number;
+  column: number;
+  message: string;
+  key: string;
+  description?: string;
+  placeholders: string[];
 }
 
 interface CatalogEntry {
-  key: string
-  sourceMessage: string
-  description?: string
-  placeholders: string[]
-  references: Reference[]
+  key: string;
+  sourceMessage: string;
+  description?: string;
+  placeholders: string[];
+  references: Reference[];
 }
 
 interface UpdatedEvent {
-  file: string
-  line: number
-  column: number
-  oldKey: string
-  newKey: string
+  file: string;
+  line: number;
+  column: number;
+  oldKey: string;
+  newKey: string;
 }
 
 interface BackfilledLocale {
-  locale: string
-  keys: number
+  locale: string;
+  keys: number;
 }
 
 interface SyncReport {
-  added: CatalogEntry[]
-  removed: CatalogEntry[]
-  updated: UpdatedEvent[]
-  backfilled: BackfilledLocale[]
-  localesTouched: number
-  autoTranslateRequested: number
-  autoTranslateApplied: number
-  autoTranslateSkipped: number
-  autoTranslateFailed: number
-  autoTranslateStaleDiscarded: number
+  added: CatalogEntry[];
+  removed: CatalogEntry[];
+  updated: UpdatedEvent[];
+  backfilled: BackfilledLocale[];
+  localesTouched: number;
+  autoTranslateRequested: number;
+  autoTranslateApplied: number;
+  autoTranslateSkipped: number;
+  autoTranslateFailed: number;
+  autoTranslateStaleDiscarded: number;
 }
 
 interface DynamicWarning {
-  callsite: string
-  callee: string
+  callsite: string;
+  callee: string;
 }
 
 interface IncludeMatcher {
-  matcher: RegExp
+  matcher: RegExp;
 }
 
 interface LocaleEntry {
-  locale: string
-  filePath: string
-  importPath: string
+  locale: string;
+  filePath: string;
+  importPath: string;
 }
 
 interface LocaleSyncResult {
-  localesTouched: number
-  backfilled: BackfilledLocale[]
-  changedLocales: Map<string, Record<string, string>>
-  localeEntries: LocaleEntry[]
-  localeRecords: Map<string, Record<string, string>>
+  localesTouched: number;
+  backfilled: BackfilledLocale[];
+  changedLocales: Map<string, Record<string, string>>;
+  localeEntries: LocaleEntry[];
+  localeRecords: Map<string, Record<string, string>>;
 }
 
 interface AutoTranslateSummary {
-  requested: number
-  applied: number
-  skipped: number
-  failed: number
-  staleDiscarded: number
+  requested: number;
+  applied: number;
+  skipped: number;
+  failed: number;
+  staleDiscarded: number;
 }
 
 function adapterPublicId(adapter: AdapterName): string {
-  return `${VIRTUAL_PUBLIC_ID}/${adapter}`
+  return `${VIRTUAL_PUBLIC_ID}/${adapter}`;
 }
 
 function adapterInternalId(adapter: AdapterName): string {
-  return `\0${VIRTUAL_PUBLIC_ID}/${adapter}`
+  return `\0${VIRTUAL_PUBLIC_ID}/${adapter}`;
 }
 
 function toPosixPath(value: string): string {
-  return value.split(path.sep).join('/')
+  return value.split(path.sep).join("/");
 }
 
 function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function colorize(text: string, color: 'green' | 'yellow' | 'red' | 'cyan'): string {
+function colorize(
+  text: string,
+  color: "green" | "yellow" | "red" | "cyan",
+): string {
   if (!process.stdout.isTTY) {
-    return text
+    return text;
   }
 
-  const colors: Record<'green' | 'yellow' | 'red' | 'cyan' | 'reset', string> = {
-    green: '\u001b[32m',
-    yellow: '\u001b[33m',
-    red: '\u001b[31m',
-    cyan: '\u001b[36m',
-    reset: '\u001b[0m',
-  }
+  const colors: Record<"green" | "yellow" | "red" | "cyan" | "reset", string> =
+    {
+      green: "\u001b[32m",
+      yellow: "\u001b[33m",
+      red: "\u001b[31m",
+      cyan: "\u001b[36m",
+      reset: "\u001b[0m",
+    };
 
-  return `${colors[color]}${text}${colors.reset}`
+  return `${colors[color]}${text}${colors.reset}`;
 }
 
 function truncate(value: string, maxLength = 52): string {
   if (value.length <= maxLength) {
-    return value
+    return value;
   }
 
-  return `${value.slice(0, maxLength - 3)}...`
+  return `${value.slice(0, maxLength - 3)}...`;
 }
 
-function ensureArray(value: string | string[] | undefined, fallback: string[]): string[] {
+function ensureArray(
+  value: string | string[] | undefined,
+  fallback: string[],
+): string[] {
   if (!value) {
-    return [...fallback]
+    return [...fallback];
   }
 
   if (Array.isArray(value)) {
-    return value.length > 0 ? value : [...fallback]
+    return value.length > 0 ? value : [...fallback];
   }
 
-  return [value]
+  return [value];
 }
 
-function normalizeOptions(options: ExtractedI18nOptions | undefined): RequiredOptions {
-  const sourceLocale = options?.sourceLocale ?? 'en'
+function normalizeOptions(
+  options: ExtractedI18nOptions | undefined,
+): RequiredOptions {
+  const sourceLocale = options?.sourceLocale ?? "en";
 
   return {
-    localesDir: options?.localesDir ?? 'locales',
+    localesDir: options?.localesDir ?? "locales",
     sourceLocale,
     defaultLocale: options?.defaultLocale ?? sourceLocale,
     include: ensureArray(options?.include, DEFAULT_INCLUDE),
     removeUnused: options?.removeUnused ?? true,
-    newLocaleFill: options?.newLocaleFill ?? 'copy-source',
     autoTranslate: options?.autoTranslate ?? false,
-    jsx: options?.jsx ?? false,
-    functions: ensureArray(options?.functions, ['t']),
-    descriptionTag: options?.descriptionTag ?? 'i18n',
-    catalogFormat: options?.catalogFormat ?? 'json',
+    descriptionTag: options?.descriptionTag ?? "i18n",
     debounceMs: options?.debounceMs ?? 120,
     verbose: options?.verbose ?? false,
-  }
+  };
 }
 
 function expandBraces(pattern: string): string[] {
-  const start = pattern.indexOf('{')
+  const start = pattern.indexOf("{");
   if (start === -1) {
-    return [pattern]
+    return [pattern];
   }
 
-  let depth = 0
-  let end = -1
+  let depth = 0;
+  let end = -1;
 
   for (let index = start; index < pattern.length; index += 1) {
-    if (pattern[index] === '{') {
-      depth += 1
-    } else if (pattern[index] === '}') {
-      depth -= 1
+    if (pattern[index] === "{") {
+      depth += 1;
+    } else if (pattern[index] === "}") {
+      depth -= 1;
       if (depth === 0) {
-        end = index
-        break
+        end = index;
+        break;
       }
     }
   }
 
   if (end === -1) {
-    return [pattern]
+    return [pattern];
   }
 
-  const before = pattern.slice(0, start)
-  const after = pattern.slice(end + 1)
-  const inner = pattern.slice(start + 1, end)
-  const parts: string[] = []
+  const before = pattern.slice(0, start);
+  const after = pattern.slice(end + 1);
+  const inner = pattern.slice(start + 1, end);
+  const parts: string[] = [];
 
-  let segment = ''
-  let segmentDepth = 0
+  let segment = "";
+  let segmentDepth = 0;
 
   for (const char of inner) {
-    if (char === ',' && segmentDepth === 0) {
-      parts.push(segment)
-      segment = ''
-      continue
+    if (char === "," && segmentDepth === 0) {
+      parts.push(segment);
+      segment = "";
+      continue;
     }
 
-    if (char === '{') {
-      segmentDepth += 1
-    } else if (char === '}') {
-      segmentDepth -= 1
+    if (char === "{") {
+      segmentDepth += 1;
+    } else if (char === "}") {
+      segmentDepth -= 1;
     }
 
-    segment += char
+    segment += char;
   }
 
-  parts.push(segment)
+  parts.push(segment);
 
-  const expanded: string[] = []
+  const expanded: string[] = [];
   for (const part of parts) {
     for (const nested of expandBraces(`${before}${part}${after}`)) {
-      expanded.push(nested)
+      expanded.push(nested);
     }
   }
 
-  return expanded
+  return expanded;
 }
 
 function globToRegex(pattern: string): RegExp {
-  let regex = '^'
+  let regex = "^";
 
   for (let index = 0; index < pattern.length; index += 1) {
-    const char = pattern[index]
+    const char = pattern[index];
 
-    if (char === '*') {
-      const nextChar = pattern[index + 1]
-      const charAfterNext = pattern[index + 2]
+    if (char === "*") {
+      const nextChar = pattern[index + 1];
+      const charAfterNext = pattern[index + 2];
 
-      if (nextChar === '*') {
-        if (charAfterNext === '/') {
-          regex += '(?:.*/)?'
-          index += 2
-          continue
+      if (nextChar === "*") {
+        if (charAfterNext === "/") {
+          regex += "(?:.*/)?";
+          index += 2;
+          continue;
         }
 
-        regex += '.*'
-        index += 1
-        continue
+        regex += ".*";
+        index += 1;
+        continue;
       }
 
-      regex += '[^/]*'
-      continue
+      regex += "[^/]*";
+      continue;
     }
 
-    if (char === '?') {
-      regex += '[^/]'
-      continue
+    if (char === "?") {
+      regex += "[^/]";
+      continue;
     }
 
-    regex += escapeRegExp(char)
+    regex += escapeRegExp(char);
   }
 
-  regex += '$'
-  return new RegExp(regex)
+  regex += "$";
+  return new RegExp(regex);
 }
 
 function getPatternRoot(pattern: string): string {
-  const wildcardIndex = pattern.search(/[?*[]/)
+  const wildcardIndex = pattern.search(/[?*[]/);
   if (wildcardIndex === -1) {
-    return pattern
+    return pattern;
   }
 
-  const prefix = pattern.slice(0, wildcardIndex)
+  const prefix = pattern.slice(0, wildcardIndex);
   if (!prefix) {
-    return '.'
+    return ".";
   }
 
-  if (prefix.endsWith('/')) {
-    return prefix.slice(0, -1)
+  if (prefix.endsWith("/")) {
+    return prefix.slice(0, -1);
   }
 
-  const dirname = path.posix.dirname(prefix)
-  return dirname === '.' ? '.' : dirname
+  const dirname = path.posix.dirname(prefix);
+  return dirname === "." ? "." : dirname;
 }
 
-function sortObjectByKeys(record: Record<string, string>): Record<string, string> {
+function sortObjectByKeys(
+  record: Record<string, string>,
+): Record<string, string> {
   const sortedEntries = Object.entries(record).sort(([left], [right]) =>
     left.localeCompare(right),
-  )
+  );
 
-  return Object.fromEntries(sortedEntries)
+  return Object.fromEntries(sortedEntries);
 }
 
 function isInsideDirectory(filePath: string, directoryPath: string): boolean {
-  const relative = path.relative(directoryPath, filePath)
+  const relative = path.relative(directoryPath, filePath);
   if (!relative) {
-    return true
+    return true;
   }
 
-  return !relative.startsWith('..') && !path.isAbsolute(relative)
+  return !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 function getCalleeName(expression: ts.LeftHandSideExpression): string | null {
   if (ts.isIdentifier(expression)) {
-    return expression.text
+    return expression.text;
   }
 
   if (ts.isPropertyAccessExpression(expression)) {
-    const parent = getCalleeName(expression.expression)
+    const parent = getCalleeName(expression.expression);
     if (!parent) {
-      return null
+      return null;
     }
 
-    return `${parent}.${expression.name.text}`
+    return `${parent}.${expression.name.text}`;
   }
 
-  return null
+  return null;
 }
 
 function getScriptKind(filePath: string): ts.ScriptKind {
-  if (filePath.endsWith('.tsx')) {
-    return ts.ScriptKind.TSX
+  if (filePath.endsWith(".tsx")) {
+    return ts.ScriptKind.TSX;
   }
 
-  if (filePath.endsWith('.ts')) {
-    return ts.ScriptKind.TS
+  if (filePath.endsWith(".ts")) {
+    return ts.ScriptKind.TS;
   }
 
-  if (filePath.endsWith('.jsx')) {
-    return ts.ScriptKind.JSX
+  if (filePath.endsWith(".jsx")) {
+    return ts.ScriptKind.JSX;
   }
 
-  return ts.ScriptKind.JS
+  return ts.ScriptKind.JS;
 }
 
 function readStaticMessage(expression: ts.Expression): string | null {
   if (ts.isStringLiteralLike(expression)) {
-    return expression.text
+    return expression.text;
   }
 
-  return null
+  return null;
 }
 
 function normalizeCommentText(rawComment: string): string {
-  if (rawComment.startsWith('//')) {
-    return rawComment.slice(2).trim()
+  if (rawComment.startsWith("//")) {
+    return rawComment.slice(2).trim();
   }
 
-  const withoutStart = rawComment.replace(/^\/\*+/, '')
-  const withoutEnd = withoutStart.replace(/\*+\/$/, '')
+  const withoutStart = rawComment.replace(/^\/\*+/, "");
+  const withoutEnd = withoutStart.replace(/\*+\/$/, "");
 
   return withoutEnd
-    .split('\n')
-    .map((line) => line.replace(/^\s*\*?\s?/, ''))
-    .join('\n')
-    .trim()
+    .split("\n")
+    .map((line) => line.replace(/^\s*\*?\s?/, ""))
+    .join("\n")
+    .trim();
 }
 
 function findDescription(
@@ -425,33 +478,41 @@ function findDescription(
   node: ts.Node,
   descriptionTag: string,
 ): string | undefined {
-  const ranges = ts.getLeadingCommentRanges(sourceText, node.getFullStart()) ?? []
+  const ranges =
+    ts.getLeadingCommentRanges(sourceText, node.getFullStart()) ?? [];
   if (ranges.length === 0) {
-    return undefined
+    return undefined;
   }
 
   const nodeLine = sourceFile.getLineAndCharacterOfPosition(
     node.getStart(sourceFile),
-  ).line
-  const matcher = new RegExp(`^${escapeRegExp(descriptionTag)}\\s*:\\s*([\\s\\S]+)$`, 'i')
+  ).line;
+  const matcher = new RegExp(
+    `^${escapeRegExp(descriptionTag)}\\s*:\\s*([\\s\\S]+)$`,
+    "i",
+  );
 
   for (let index = ranges.length - 1; index >= 0; index -= 1) {
-    const range = ranges[index]
-    const commentEndLine = sourceFile.getLineAndCharacterOfPosition(range.end).line
+    const range = ranges[index];
+    const commentEndLine = sourceFile.getLineAndCharacterOfPosition(
+      range.end,
+    ).line;
 
     if (commentEndLine < nodeLine - 1) {
-      break
+      break;
     }
 
-    const commentText = normalizeCommentText(sourceText.slice(range.pos, range.end))
-    const match = commentText.match(matcher)
+    const commentText = normalizeCommentText(
+      sourceText.slice(range.pos, range.end),
+    );
+    const match = commentText.match(matcher);
 
     if (match && match[1]) {
-      return match[1].trim()
+      return match[1].trim();
     }
   }
 
-  return undefined
+  return undefined;
 }
 
 function findDescriptionInParents(
@@ -460,7 +521,7 @@ function findDescriptionInParents(
   node: ts.Node,
   descriptionTag: string,
 ): string | undefined {
-  let current: ts.Node | undefined = node
+  let current: ts.Node | undefined = node;
 
   while (current) {
     const description = findDescription(
@@ -468,50 +529,50 @@ function findDescriptionInParents(
       sourceFile,
       current,
       descriptionTag,
-    )
+    );
 
     if (description) {
-      return description
+      return description;
     }
 
     if (ts.isStatement(current)) {
-      break
+      break;
     }
 
-    current = current.parent
+    current = current.parent;
   }
 
-  return undefined
+  return undefined;
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
   try {
-    await fs.access(filePath)
-    return true
+    await fs.access(filePath);
+    return true;
   } catch {
-    return false
+    return false;
   }
 }
 
 function localeFromPath(filePath: string): string {
-  return path.basename(filePath, '.json')
+  return path.basename(filePath, ".json");
 }
 
 function createMetaPayload(catalog: Map<string, CatalogEntry>): {
-  version: number
+  version: number;
   entries: Record<
     string,
     {
-      sourceMessage: string
-      description?: string
-      placeholders: string[]
-      references: Reference[]
+      sourceMessage: string;
+      description?: string;
+      placeholders: string[];
+      references: Reference[];
     }
-  >
+  >;
 } {
   const sortedEntries = [...catalog.values()].sort((left, right) =>
     left.key.localeCompare(right.key),
-  )
+  );
 
   return {
     version: 1,
@@ -524,252 +585,260 @@ function createMetaPayload(catalog: Map<string, CatalogEntry>): {
           placeholders: [...entry.placeholders],
           references: [...entry.references].sort((left, right) => {
             if (left.file !== right.file) {
-              return left.file.localeCompare(right.file)
+              return left.file.localeCompare(right.file);
             }
 
             if (left.line !== right.line) {
-              return left.line - right.line
+              return left.line - right.line;
             }
 
-            return left.column - right.column
+            return left.column - right.column;
           }),
         },
       ]),
     ),
-  }
+  };
 }
 
 function valuesAreEqual(left: string, right: string): boolean {
-  return left.trimEnd() === right.trimEnd()
+  return left.trimEnd() === right.trimEnd();
 }
 
 function hasNonEmptyValue(value: string | undefined): boolean {
-  return typeof value === 'string' && value.trim().length > 0
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isCiEnvironment(value: string | undefined): boolean {
   if (!value) {
-    return false
+    return false;
   }
 
-  return value === 'true' || value === '1'
+  return value === "true" || value === "1";
 }
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   if (items.length === 0) {
-    return []
+    return [];
   }
 
-  const chunks: T[][] = []
+  const chunks: T[][] = [];
 
   for (let index = 0; index < items.length; index += size) {
-    chunks.push(items.slice(index, index + size))
+    chunks.push(items.slice(index, index + size));
   }
 
-  return chunks
+  return chunks;
 }
 
 function toRootImportPath(filePath: string, rootDirectory: string): string {
-  const relativePath = toPosixPath(path.relative(rootDirectory, filePath))
-  return `/${relativePath}`
+  const relativePath = toPosixPath(path.relative(rootDirectory, filePath));
+  return `/${relativePath}`;
 }
 
 function toRecord(value: unknown): Record<string, string> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
   }
 
   return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([key, innerValue]) => [
-      key,
-      String(innerValue ?? ''),
-    ]),
-  )
+    Object.entries(value as Record<string, unknown>).map(
+      ([key, innerValue]) => [key, String(innerValue ?? "")],
+    ),
+  );
 }
 
+/**
+ * Vite plugin that:
+ *
+ * - extracts literal-first `t(...)` messages from source files
+ * - syncs locale JSON files on startup and watch events
+ * - emits virtual runtime modules (`virtual:i18n` and framework adapters)
+ * - optionally auto-translates empty target-locale values via AI SDK
+ */
 export function extractedI18nPlugin(
   userOptions: ExtractedI18nOptions = {},
 ): Plugin {
-  const options = normalizeOptions(userOptions)
+  const options = normalizeOptions(userOptions);
 
-  let config: ResolvedConfig
-  let rootDirectory = ''
-  let localesDirectory = ''
-  let metaFilePath = ''
-  let includeMatchers: IncludeMatcher[] = []
-  let includeRoots: string[] = []
+  let config: ResolvedConfig;
+  let rootDirectory = "";
+  let localesDirectory = "";
+  let metaFilePath = "";
+  let includeMatchers: IncludeMatcher[] = [];
+  let includeRoots: string[] = [];
 
-  let devServer: ViteDevServer | undefined
+  let devServer: ViteDevServer | undefined;
 
-  let syncTimer: NodeJS.Timeout | undefined
-  let isSyncing = false
-  let rerunRequested = false
-  let hasSyncedAtLeastOnce = false
-  let pendingVirtualReload = false
-  let latestRequestedSyncVersion = 0
+  let syncTimer: NodeJS.Timeout | undefined;
+  let isSyncing = false;
+  let rerunRequested = false;
+  let hasSyncedAtLeastOnce = false;
+  let pendingVirtualReload = false;
+  let latestRequestedSyncVersion = 0;
 
-  const recentlyWrittenFiles = new Map<string, number>()
-  const warnedDynamicCallsites = new Set<string>()
-  const warnedAutoTranslateMessages = new Set<string>()
-  let previousCalls = new Map<string, ExtractedCall>()
+  const recentlyWrittenFiles = new Map<string, number>();
+  const warnedDynamicCallsites = new Set<string>();
+  const warnedAutoTranslateMessages = new Set<string>();
+  let previousCalls = new Map<string, ExtractedCall>();
 
   const loggerInfo = (message: string): void => {
-    config.logger.info(`${PREFIX} ${message}`)
-  }
+    config.logger.info(`${PREFIX} ${message}`, { timestamp: true });
+  };
 
   const loggerWarn = (message: string): void => {
-    config.logger.warn(`${PREFIX} ${message}`)
-  }
+    config.logger.warn(`${PREFIX} ${message}`, { timestamp: true });
+  };
 
   const requestSyncVersion = (): number => {
-    latestRequestedSyncVersion += 1
-    return latestRequestedSyncVersion
-  }
+    latestRequestedSyncVersion += 1;
+    return latestRequestedSyncVersion;
+  };
 
   const isCurrentSyncVersion = (syncVersion: number): boolean =>
-    syncVersion === latestRequestedSyncVersion
+    syncVersion === latestRequestedSyncVersion;
 
   const markWritten = (filePath: string): void => {
-    recentlyWrittenFiles.set(filePath, Date.now())
-  }
+    recentlyWrittenFiles.set(filePath, Date.now());
+  };
 
   const wasRecentlyWritten = (filePath: string): boolean => {
-    const lastWrite = recentlyWrittenFiles.get(filePath)
+    const lastWrite = recentlyWrittenFiles.get(filePath);
     if (!lastWrite) {
-      return false
+      return false;
     }
 
     if (Date.now() - lastWrite > 1_500) {
-      recentlyWrittenFiles.delete(filePath)
-      return false
+      recentlyWrittenFiles.delete(filePath);
+      return false;
     }
 
-    return true
-  }
+    return true;
+  };
 
   const isSourceFile = (filePath: string): boolean => {
     if (!isInsideDirectory(filePath, rootDirectory)) {
-      return false
+      return false;
     }
 
-    const relativePath = toPosixPath(path.relative(rootDirectory, filePath))
-    return includeMatchers.some(({ matcher }) => matcher.test(relativePath))
-  }
+    const relativePath = toPosixPath(path.relative(rootDirectory, filePath));
+    return includeMatchers.some(({ matcher }) => matcher.test(relativePath));
+  };
 
   const isLocaleFile = (filePath: string): boolean => {
     if (!isInsideDirectory(filePath, localesDirectory)) {
-      return false
+      return false;
     }
 
-    if (path.extname(filePath) !== '.json') {
-      return false
+    if (path.extname(filePath) !== ".json") {
+      return false;
     }
 
-    return path.basename(filePath) !== META_FILENAME
-  }
+    return path.basename(filePath) !== META_FILENAME;
+  };
 
   const shouldIgnoreWatchEvent = (filePath: string): boolean => {
     if (wasRecentlyWritten(filePath)) {
-      return true
+      return true;
     }
 
-    return false
-  }
+    return false;
+  };
 
   const writeIfChanged = async (
     filePath: string,
     content: string,
   ): Promise<boolean> => {
-    const exists = await fileExists(filePath)
-    const previousContent = exists ? await fs.readFile(filePath, 'utf8') : ''
+    const exists = await fileExists(filePath);
+    const previousContent = exists ? await fs.readFile(filePath, "utf8") : "";
 
     if (valuesAreEqual(previousContent, content)) {
-      return false
+      return false;
     }
 
-    await fs.mkdir(path.dirname(filePath), { recursive: true })
-    markWritten(filePath)
-    await fs.writeFile(filePath, content, 'utf8')
-    return true
-  }
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    markWritten(filePath);
+    await fs.writeFile(filePath, content, "utf8");
+    return true;
+  };
 
   const readLocaleRecord = async (
     filePath: string,
   ): Promise<{ record: Record<string, string>; wasEmpty: boolean } | null> => {
-    const exists = await fileExists(filePath)
+    const exists = await fileExists(filePath);
     if (!exists) {
-      return { record: {}, wasEmpty: true }
+      return { record: {}, wasEmpty: true };
     }
 
-    const raw = await fs.readFile(filePath, 'utf8')
-    const wasEmpty = raw.trim().length === 0
+    const raw = await fs.readFile(filePath, "utf8");
+    const wasEmpty = raw.trim().length === 0;
 
     if (wasEmpty) {
-      return { record: {}, wasEmpty }
+      return { record: {}, wasEmpty };
     }
 
     try {
-      const parsed = JSON.parse(raw) as unknown
-      const record = toRecord(parsed)
+      const parsed = JSON.parse(raw) as unknown;
+      const record = toRecord(parsed);
       if (!record) {
         loggerWarn(
           `Skipping ${toPosixPath(path.relative(rootDirectory, filePath))}: locale file must contain an object.`,
-        )
-        return null
+        );
+        return null;
       }
 
-      return { record, wasEmpty }
+      return { record, wasEmpty };
     } catch (error) {
       loggerWarn(
-        `Skipping ${toPosixPath(path.relative(rootDirectory, filePath))}: invalid JSON (${error instanceof Error ? error.message : 'unknown error'}).`,
-      )
-      return null
+        `Skipping ${toPosixPath(path.relative(rootDirectory, filePath))}: invalid JSON (${error instanceof Error ? error.message : "unknown error"}).`,
+      );
+      return null;
     }
-  }
+  };
 
   const extractFromFile = async (
     filePath: string,
-  ): Promise<{ calls: Map<string, ExtractedCall>; dynamic: DynamicWarning[] }> => {
-    const code = await fs.readFile(filePath, 'utf8')
+  ): Promise<{
+    calls: Map<string, ExtractedCall>;
+    dynamic: DynamicWarning[];
+  }> => {
+    const code = await fs.readFile(filePath, "utf8");
     const sourceFile = ts.createSourceFile(
       filePath,
       code,
       ts.ScriptTarget.Latest,
       true,
       getScriptKind(filePath),
-    )
+    );
 
-    const relativeFile = toPosixPath(path.relative(rootDirectory, filePath))
-    const calls = new Map<string, ExtractedCall>()
-    const dynamic: DynamicWarning[] = []
-
-    const functions = new Set(options.functions)
+    const relativeFile = toPosixPath(path.relative(rootDirectory, filePath));
+    const calls = new Map<string, ExtractedCall>();
+    const dynamic: DynamicWarning[] = [];
 
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
-        const calleeName = getCalleeName(node.expression)
+        const calleeName = getCalleeName(node.expression);
 
-        if (calleeName && functions.has(calleeName)) {
-          const [firstArgument] = node.arguments
+        if (calleeName === "t") {
+          const [firstArgument] = node.arguments;
           const { line, character } = sourceFile.getLineAndCharacterOfPosition(
             node.getStart(sourceFile),
-          )
-          const callsite = `${relativeFile}:${line + 1}:${character + 1}`
+          );
+          const callsite = `${relativeFile}:${line + 1}:${character + 1}`;
 
           if (!firstArgument) {
-            dynamic.push({ callsite, callee: calleeName })
+            dynamic.push({ callsite, callee: calleeName });
           } else {
-            const message = readStaticMessage(firstArgument)
+            const message = readStaticMessage(firstArgument);
 
             if (message === null) {
-              dynamic.push({ callsite, callee: calleeName })
+              dynamic.push({ callsite, callee: calleeName });
             } else {
               const description = findDescriptionInParents(
                 code,
                 sourceFile,
                 node,
                 options.descriptionTag,
-              )
+              );
 
               calls.set(callsite, {
                 callsite,
@@ -780,81 +849,83 @@ export function extractedI18nPlugin(
                 key: messageToKey(message),
                 description,
                 placeholders: extractPlaceholders(message),
-              })
+              });
             }
           }
         }
       }
 
-      ts.forEachChild(node, visit)
-    }
+      ts.forEachChild(node, visit);
+    };
 
-    visit(sourceFile)
-    return { calls, dynamic }
-  }
+    visit(sourceFile);
+    return { calls, dynamic };
+  };
 
   const collectSourceFiles = async (): Promise<string[]> => {
-    const files = new Set<string>()
-    const excludedDirectoryNames = new Set(['.git', 'dist', 'node_modules'])
+    const files = new Set<string>();
+    const excludedDirectoryNames = new Set([".git", "dist", "node_modules"]);
 
     const walkDirectory = async (directory: string): Promise<void> => {
-      let entries: Array<import('node:fs').Dirent>
+      let entries: Array<import("node:fs").Dirent>;
 
       try {
-        entries = await fs.readdir(directory, { withFileTypes: true })
+        entries = await fs.readdir(directory, { withFileTypes: true });
       } catch {
-        return
+        return;
       }
 
       for (const entry of entries) {
-        const absolutePath = path.join(directory, entry.name)
+        const absolutePath = path.join(directory, entry.name);
 
         if (entry.isDirectory()) {
           if (excludedDirectoryNames.has(entry.name)) {
-            continue
+            continue;
           }
 
-          await walkDirectory(absolutePath)
-          continue
+          await walkDirectory(absolutePath);
+          continue;
         }
 
         if (!entry.isFile()) {
-          continue
+          continue;
         }
 
         if (isSourceFile(absolutePath)) {
-          files.add(absolutePath)
+          files.add(absolutePath);
         }
       }
-    }
+    };
 
     for (const rootPath of includeRoots) {
-      let stats: import('node:fs').Stats
+      let stats: import("node:fs").Stats;
 
       try {
-        stats = await fs.stat(rootPath)
+        stats = await fs.stat(rootPath);
       } catch {
-        continue
+        continue;
       }
 
       if (stats.isFile()) {
         if (isSourceFile(rootPath)) {
-          files.add(rootPath)
+          files.add(rootPath);
         }
-        continue
+        continue;
       }
 
-      await walkDirectory(rootPath)
+      await walkDirectory(rootPath);
     }
 
-    return [...files].sort((left, right) => left.localeCompare(right))
-  }
+    return [...files].sort((left, right) => left.localeCompare(right));
+  };
 
-  const buildCatalog = (calls: Map<string, ExtractedCall>): Map<string, CatalogEntry> => {
-    const catalog = new Map<string, CatalogEntry>()
+  const buildCatalog = (
+    calls: Map<string, ExtractedCall>,
+  ): Map<string, CatalogEntry> => {
+    const catalog = new Map<string, CatalogEntry>();
 
     for (const call of calls.values()) {
-      const existing = catalog.get(call.key)
+      const existing = catalog.get(call.key);
 
       if (!existing) {
         catalog.set(call.key, {
@@ -869,8 +940,8 @@ export function extractedI18nPlugin(
               column: call.column,
             },
           ],
-        })
-        continue
+        });
+        continue;
       }
 
       const alreadyReferenced = existing.references.some(
@@ -878,69 +949,69 @@ export function extractedI18nPlugin(
           reference.file === call.file &&
           reference.line === call.line &&
           reference.column === call.column,
-      )
+      );
 
       if (!alreadyReferenced) {
         existing.references.push({
           file: call.file,
           line: call.line,
           column: call.column,
-        })
+        });
       }
 
       if (!existing.description && call.description) {
-        existing.description = call.description
+        existing.description = call.description;
       }
     }
 
     for (const entry of catalog.values()) {
       entry.references.sort((left, right) => {
         if (left.file !== right.file) {
-          return left.file.localeCompare(right.file)
+          return left.file.localeCompare(right.file);
         }
 
         if (left.line !== right.line) {
-          return left.line - right.line
+          return left.line - right.line;
         }
 
-        return left.column - right.column
-      })
+        return left.column - right.column;
+      });
     }
 
-    return catalog
-  }
+    return catalog;
+  };
 
   const discoverLocaleEntries = async (): Promise<LocaleEntry[]> => {
-    await fs.mkdir(localesDirectory, { recursive: true })
+    await fs.mkdir(localesDirectory, { recursive: true });
 
     const entries = await fs.readdir(localesDirectory, {
       withFileTypes: true,
-    })
+    });
 
-    const localeToPath = new Map<string, string>()
+    const localeToPath = new Map<string, string>();
 
     for (const entry of entries) {
       if (!entry.isFile()) {
-        continue
+        continue;
       }
 
-      if (!entry.name.endsWith('.json')) {
-        continue
+      if (!entry.name.endsWith(".json")) {
+        continue;
       }
 
       if (entry.name === META_FILENAME) {
-        continue
+        continue;
       }
 
-      const filePath = path.join(localesDirectory, entry.name)
-      localeToPath.set(localeFromPath(filePath), filePath)
+      const filePath = path.join(localesDirectory, entry.name);
+      localeToPath.set(localeFromPath(filePath), filePath);
     }
 
     if (!localeToPath.has(options.sourceLocale)) {
       localeToPath.set(
         options.sourceLocale,
         path.join(localesDirectory, `${options.sourceLocale}.json`),
-      )
+      );
     }
 
     return [...localeToPath.entries()]
@@ -949,71 +1020,68 @@ export function extractedI18nPlugin(
         filePath,
         importPath: toRootImportPath(filePath, rootDirectory),
       }))
-      .sort((left, right) => left.locale.localeCompare(right.locale))
-  }
+      .sort((left, right) => left.locale.localeCompare(right.locale));
+  };
 
   const syncLocaleFiles = async (
     catalog: Map<string, CatalogEntry>,
   ): Promise<LocaleSyncResult> => {
-    const localeEntries = await discoverLocaleEntries()
+    const localeEntries = await discoverLocaleEntries();
 
-    let localesTouched = 0
-    const backfilled: BackfilledLocale[] = []
-    const changedLocales = new Map<string, Record<string, string>>()
-    const localeRecords = new Map<string, Record<string, string>>()
+    let localesTouched = 0;
+    const backfilled: BackfilledLocale[] = [];
+    const changedLocales = new Map<string, Record<string, string>>();
+    const localeRecords = new Map<string, Record<string, string>>();
 
     const catalogEntries = [...catalog.values()].sort((left, right) =>
       left.key.localeCompare(right.key),
-    )
+    );
 
     for (const localeEntry of localeEntries) {
-      const parsed = await readLocaleRecord(localeEntry.filePath)
+      const parsed = await readLocaleRecord(localeEntry.filePath);
       if (!parsed) {
-        continue
+        continue;
       }
 
-      const { record: currentRecord, wasEmpty } = parsed
-      const nextRecord: Record<string, string> = { ...currentRecord }
+      const { record: currentRecord, wasEmpty } = parsed;
+      const nextRecord: Record<string, string> = { ...currentRecord };
 
-      let addedCount = 0
+      let addedCount = 0;
 
       for (const entry of catalogEntries) {
-        const isSourceLocale = localeEntry.locale === options.sourceLocale
+        const isSourceLocale = localeEntry.locale === options.sourceLocale;
 
         if (!(entry.key in nextRecord)) {
-          nextRecord[entry.key] =
-            isSourceLocale || options.newLocaleFill === 'copy-source'
-              ? entry.sourceMessage
-              : ''
+          nextRecord[entry.key] = isSourceLocale ? entry.sourceMessage : "";
 
-          addedCount += 1
-          continue
+          addedCount += 1;
+          continue;
         }
 
         if (isSourceLocale && nextRecord[entry.key] !== entry.sourceMessage) {
-          nextRecord[entry.key] = entry.sourceMessage
+          nextRecord[entry.key] = entry.sourceMessage;
         }
       }
 
       if (options.removeUnused) {
         for (const key of Object.keys(nextRecord)) {
           if (!catalog.has(key)) {
-            delete nextRecord[key]
+            delete nextRecord[key];
           }
         }
       }
 
-      const sortedRecord = sortObjectByKeys(nextRecord)
-      localeRecords.set(localeEntry.locale, sortedRecord)
-      const nextContent = `${JSON.stringify(sortedRecord, null, 2)}\n`
+      const sortedRecord = sortObjectByKeys(nextRecord);
+      localeRecords.set(localeEntry.locale, sortedRecord);
+      const nextContent = `${JSON.stringify(sortedRecord, null, 2)}\n`;
 
-      const changed = await writeIfChanged(localeEntry.filePath, nextContent)
+      const changed = await writeIfChanged(localeEntry.filePath, nextContent);
       if (changed) {
-        localesTouched += 1
-        changedLocales.set(localeEntry.locale, sortedRecord)
+        localesTouched += 1;
+        changedLocales.set(localeEntry.locale, sortedRecord);
 
         if (wasEmpty && addedCount > 0) {
-          backfilled.push({ locale: localeEntry.locale, keys: addedCount })
+          backfilled.push({ locale: localeEntry.locale, keys: addedCount });
         }
       }
     }
@@ -1024,52 +1092,54 @@ export function extractedI18nPlugin(
       changedLocales,
       localeEntries,
       localeRecords,
-    }
-  }
+    };
+  };
 
-  const syncMetaFile = async (catalog: Map<string, CatalogEntry>): Promise<void> => {
-    const payload = createMetaPayload(catalog)
-    const nextContent = `${JSON.stringify(payload, null, 2)}\n`
-    await writeIfChanged(metaFilePath, nextContent)
-  }
+  const syncMetaFile = async (
+    catalog: Map<string, CatalogEntry>,
+  ): Promise<void> => {
+    const payload = createMetaPayload(catalog);
+    const nextContent = `${JSON.stringify(payload, null, 2)}\n`;
+    await writeIfChanged(metaFilePath, nextContent);
+  };
 
   const logVerboseReport = (report: SyncReport): void => {
     if (!options.verbose) {
-      return
+      return;
     }
 
     for (const entry of report.added) {
-      const firstReference = entry.references[0]
+      const firstReference = entry.references[0];
       const location = firstReference
         ? `${firstReference.file}:${firstReference.line}`
-        : 'unknown'
+        : "unknown";
 
       loggerInfo(
-        `${colorize('+ added', 'green')} ${entry.key} (${location}) "${truncate(entry.sourceMessage)}"`,
-      )
+        `${colorize("+ added", "green")} ${entry.key} (${location}) "${truncate(entry.sourceMessage)}"`,
+      );
     }
 
     for (const update of report.updated) {
       loggerInfo(
-        `${colorize('~ updated', 'yellow')} ${update.oldKey} -> ${update.newKey} (${update.file}:${update.line})`,
-      )
+        `${colorize("~ updated", "yellow")} ${update.oldKey} -> ${update.newKey} (${update.file}:${update.line})`,
+      );
     }
 
     for (const entry of report.removed) {
-      const firstReference = entry.references[0]
+      const firstReference = entry.references[0];
       const location = firstReference
         ? `${firstReference.file}:${firstReference.line}`
-        : 'unknown'
+        : "unknown";
 
       loggerInfo(
-        `${colorize('- removed', 'red')} ${entry.key} (${location}) "${truncate(entry.sourceMessage)}"`,
-      )
+        `${colorize("- removed", "red")} ${entry.key} (${location}) "${truncate(entry.sourceMessage)}"`,
+      );
     }
 
     for (const locale of report.backfilled) {
       loggerInfo(
-        `${colorize('> backfilled', 'cyan')} ${locale.locale}.json (${locale.keys} keys)`,
-      )
+        `${colorize("> backfilled", "cyan")} ${locale.locale}.json (${locale.keys} keys)`,
+      );
     }
 
     const hasChanges =
@@ -1081,29 +1151,28 @@ export function extractedI18nPlugin(
       report.autoTranslateApplied > 0 ||
       report.autoTranslateSkipped > 0 ||
       report.autoTranslateFailed > 0 ||
-      report.autoTranslateStaleDiscarded > 0
+      report.autoTranslateStaleDiscarded > 0;
 
     if (hasChanges) {
       loggerInfo(
-        `${colorize('= sync', 'cyan')}: added ${report.added.length}, updated ${report.updated.length}, removed ${report.removed.length}, locales touched ${report.localesTouched}`,
-      )
-
+        `${colorize("= sync", "cyan")}: added ${report.added.length}, updated ${report.updated.length}, removed ${report.removed.length}, locales touched ${report.localesTouched}`,
+      );
     }
-  }
+  };
 
   const computeSyncReport = (
     nextCalls: Map<string, ExtractedCall>,
     nextCatalog: Map<string, CatalogEntry>,
     sourceBeforeRecord: Record<string, string>,
   ): SyncReport => {
-    const updated: UpdatedEvent[] = []
-    const updatedOldKeys = new Set<string>()
-    const updatedNewKeys = new Set<string>()
+    const updated: UpdatedEvent[] = [];
+    const updatedOldKeys = new Set<string>();
+    const updatedNewKeys = new Set<string>();
 
     for (const [callsite, nextCall] of nextCalls) {
-      const previousCall = previousCalls.get(callsite)
+      const previousCall = previousCalls.get(callsite);
       if (!previousCall) {
-        continue
+        continue;
       }
 
       if (previousCall.message !== nextCall.message) {
@@ -1113,35 +1182,35 @@ export function extractedI18nPlugin(
           column: nextCall.column,
           oldKey: previousCall.key,
           newKey: nextCall.key,
-        })
-        updatedOldKeys.add(previousCall.key)
-        updatedNewKeys.add(nextCall.key)
+        });
+        updatedOldKeys.add(previousCall.key);
+        updatedNewKeys.add(nextCall.key);
       }
     }
 
     updated.sort((left, right) => {
       if (left.file !== right.file) {
-        return left.file.localeCompare(right.file)
+        return left.file.localeCompare(right.file);
       }
 
       if (left.line !== right.line) {
-        return left.line - right.line
+        return left.line - right.line;
       }
 
-      return left.column - right.column
-    })
+      return left.column - right.column;
+    });
 
-    const sourceBeforeKeys = new Set(Object.keys(sourceBeforeRecord))
-    const nextKeys = new Set(nextCatalog.keys())
+    const sourceBeforeKeys = new Set(Object.keys(sourceBeforeRecord));
+    const nextKeys = new Set(nextCatalog.keys());
 
-    const added: CatalogEntry[] = []
-    const removed: CatalogEntry[] = []
+    const added: CatalogEntry[] = [];
+    const removed: CatalogEntry[] = [];
 
     for (const key of nextKeys) {
       if (!sourceBeforeKeys.has(key) && !updatedNewKeys.has(key)) {
-        const entry = nextCatalog.get(key)
+        const entry = nextCatalog.get(key);
         if (entry) {
-          added.push(entry)
+          added.push(entry);
         }
       }
     }
@@ -1151,16 +1220,16 @@ export function extractedI18nPlugin(
         if (!nextKeys.has(key) && !updatedOldKeys.has(key)) {
           removed.push({
             key,
-            sourceMessage: sourceBeforeRecord[key] ?? '',
-            placeholders: extractPlaceholders(sourceBeforeRecord[key] ?? ''),
+            sourceMessage: sourceBeforeRecord[key] ?? "",
+            placeholders: extractPlaceholders(sourceBeforeRecord[key] ?? ""),
             references: [],
-          })
+          });
         }
       }
     }
 
-    added.sort((left, right) => left.key.localeCompare(right.key))
-    removed.sort((left, right) => left.key.localeCompare(right.key))
+    added.sort((left, right) => left.key.localeCompare(right.key));
+    removed.sort((left, right) => left.key.localeCompare(right.key));
 
     return {
       added,
@@ -1173,8 +1242,8 @@ export function extractedI18nPlugin(
       autoTranslateSkipped: 0,
       autoTranslateFailed: 0,
       autoTranslateStaleDiscarded: 0,
-    }
-  }
+    };
+  };
 
   const runWithConcurrency = async <T>(
     items: T[],
@@ -1182,100 +1251,103 @@ export function extractedI18nPlugin(
     worker: (item: T) => Promise<void>,
   ): Promise<void> => {
     if (items.length === 0) {
-      return
+      return;
     }
 
-    let cursor = 0
-    const runnerCount = Math.min(Math.max(limit, 1), items.length)
+    let cursor = 0;
+    const runnerCount = Math.min(Math.max(limit, 1), items.length);
     const runners = Array.from({ length: runnerCount }, async () => {
       while (cursor < items.length) {
-        const currentIndex = cursor
-        cursor += 1
-        await worker(items[currentIndex])
+        const currentIndex = cursor;
+        cursor += 1;
+        await worker(items[currentIndex]);
       }
-    })
+    });
 
-    await Promise.all(runners)
-  }
+    await Promise.all(runners);
+  };
 
   const mergeChangedLocales = (
     target: Map<string, Record<string, string>>,
     source: Map<string, Record<string, string>>,
   ): void => {
     for (const [locale, record] of source) {
-      target.set(locale, record)
+      target.set(locale, record);
     }
-  }
+  };
 
   const getAutoTranslateConfig = (): AutoTranslateConfig | null => {
     if (!options.autoTranslate) {
-      return null
+      return null;
     }
 
     if (isCiEnvironment(process.env.CI)) {
-      if (!warnedAutoTranslateMessages.has('ci-skip')) {
-        warnedAutoTranslateMessages.add('ci-skip')
-        loggerWarn('Auto-translation skipped in CI environment.')
+      if (!warnedAutoTranslateMessages.has("ci-skip")) {
+        warnedAutoTranslateMessages.add("ci-skip");
+        loggerWarn("Auto-translation skipped in CI environment.");
       }
-      return null
+      return null;
     }
 
-    const apiKey = options.autoTranslate.aiGatewayApiKey?.trim()
-    const model = options.autoTranslate.aiModel?.trim()
+    const apiKey = options.autoTranslate.aiGatewayApiKey?.trim();
+    const model = options.autoTranslate.aiModel?.trim();
 
     if (!apiKey || !model) {
-      if (!warnedAutoTranslateMessages.has('missing-env')) {
-        warnedAutoTranslateMessages.add('missing-env')
+      if (!warnedAutoTranslateMessages.has("missing-env")) {
+        warnedAutoTranslateMessages.add("missing-env");
         loggerWarn(
-          'Auto-translation disabled: provide autoTranslate.aiGatewayApiKey and autoTranslate.aiModel.',
-        )
+          "Auto-translation disabled: provide autoTranslate.aiGatewayApiKey and autoTranslate.aiModel.",
+        );
       }
-      return null
+      return null;
     }
 
-    if (options.verbose && !warnedAutoTranslateMessages.has('enabled')) {
-      warnedAutoTranslateMessages.add('enabled')
-      loggerInfo(`${colorize('> ai-ready', 'cyan')} model ${model}`)
+    if (options.verbose && !warnedAutoTranslateMessages.has("enabled")) {
+      warnedAutoTranslateMessages.add("enabled");
+      loggerInfo(`${colorize("> ai-ready", "cyan")} model ${model}`);
     }
 
     return {
       aiGatewayApiKey: apiKey,
       aiModel: model,
-    }
-  }
+    };
+  };
 
   const logAutoTranslateVerbose = (message: string): void => {
     if (!options.verbose) {
-      return
+      return;
     }
 
-    loggerInfo(message)
-  }
+    loggerInfo(message);
+  };
 
   const collectAutoTranslateCandidates = (
     report: SyncReport,
     catalog: Map<string, CatalogEntry>,
     localeSyncResult: LocaleSyncResult,
     fullSweep: boolean,
-  ): Map<LocaleEntry, AutoTranslateBatchInput['items']> => {
+  ): Map<LocaleEntry, AutoTranslateBatchInput["items"]> => {
     const changedKeys = new Set<string>([
       ...report.added.map((entry) => entry.key),
       ...report.updated.map((entry) => entry.newKey),
-    ])
-    const backfilledLocales = new Set(report.backfilled.map((entry) => entry.locale))
+    ]);
+    const backfilledLocales = new Set(
+      report.backfilled.map((entry) => entry.locale),
+    );
     const catalogEntries = [...catalog.values()].sort((left, right) =>
       left.key.localeCompare(right.key),
-    )
+    );
 
-    const candidates = new Map<LocaleEntry, AutoTranslateBatchInput['items']>()
+    const candidates = new Map<LocaleEntry, AutoTranslateBatchInput["items"]>();
 
     for (const localeEntry of localeSyncResult.localeEntries) {
       if (localeEntry.locale === options.sourceLocale) {
-        continue
+        continue;
       }
 
-      const localeRecord = localeSyncResult.localeRecords.get(localeEntry.locale) ?? {}
-      const localeItems: AutoTranslateBatchInput['items'] = []
+      const localeRecord =
+        localeSyncResult.localeRecords.get(localeEntry.locale) ?? {};
+      const localeItems: AutoTranslateBatchInput["items"] = [];
 
       if (fullSweep) {
         for (const entry of catalogEntries) {
@@ -1285,14 +1357,14 @@ export function extractedI18nPlugin(
               sourceMessage: entry.sourceMessage,
               description: entry.description,
               placeholders: entry.placeholders,
-            })
+            });
           }
         }
 
         if (localeItems.length > 0) {
-          candidates.set(localeEntry, localeItems)
+          candidates.set(localeEntry, localeItems);
         }
-        continue
+        continue;
       }
 
       if (backfilledLocales.has(localeEntry.locale)) {
@@ -1303,15 +1375,17 @@ export function extractedI18nPlugin(
               sourceMessage: entry.sourceMessage,
               description: entry.description,
               placeholders: entry.placeholders,
-            })
+            });
           }
         }
       } else {
-        const keys = [...changedKeys].sort((left, right) => left.localeCompare(right))
+        const keys = [...changedKeys].sort((left, right) =>
+          left.localeCompare(right),
+        );
         for (const key of keys) {
-          const entry = catalog.get(key)
+          const entry = catalog.get(key);
           if (!entry) {
-            continue
+            continue;
           }
 
           if (!hasNonEmptyValue(localeRecord[key])) {
@@ -1320,63 +1394,63 @@ export function extractedI18nPlugin(
               sourceMessage: entry.sourceMessage,
               description: entry.description,
               placeholders: entry.placeholders,
-            })
+            });
           }
         }
       }
 
       if (localeItems.length > 0) {
-        candidates.set(localeEntry, localeItems)
+        candidates.set(localeEntry, localeItems);
       }
     }
 
-    return candidates
-  }
+    return candidates;
+  };
 
   const applyAutoTranslatedValues = async (
     localeEntry: LocaleEntry,
     translations: Map<string, string>,
   ): Promise<{
-    applied: number
-    skippedNonEmpty: number
-    skippedMissingKey: number
-    changedRecord?: Record<string, string>
+    applied: number;
+    skippedNonEmpty: number;
+    skippedMissingKey: number;
+    changedRecord?: Record<string, string>;
   }> => {
     if (translations.size === 0) {
       return {
         applied: 0,
         skippedNonEmpty: 0,
         skippedMissingKey: 0,
-      }
+      };
     }
 
-    const parsed = await readLocaleRecord(localeEntry.filePath)
+    const parsed = await readLocaleRecord(localeEntry.filePath);
     if (!parsed) {
       return {
         applied: 0,
         skippedNonEmpty: 0,
         skippedMissingKey: translations.size,
-      }
+      };
     }
 
-    const nextRecord = { ...parsed.record }
-    let applied = 0
-    let skippedNonEmpty = 0
-    let skippedMissingKey = 0
+    const nextRecord = { ...parsed.record };
+    let applied = 0;
+    let skippedNonEmpty = 0;
+    let skippedMissingKey = 0;
 
     for (const [key, value] of translations) {
       if (!(key in nextRecord)) {
-        skippedMissingKey += 1
-        continue
+        skippedMissingKey += 1;
+        continue;
       }
 
       if (hasNonEmptyValue(nextRecord[key])) {
-        skippedNonEmpty += 1
-        continue
+        skippedNonEmpty += 1;
+        continue;
       }
 
-      nextRecord[key] = value
-      applied += 1
+      nextRecord[key] = value;
+      applied += 1;
     }
 
     if (applied === 0) {
@@ -1384,25 +1458,25 @@ export function extractedI18nPlugin(
         applied,
         skippedNonEmpty,
         skippedMissingKey,
-      }
+      };
     }
 
-    const sortedRecord = sortObjectByKeys(nextRecord)
-    const nextContent = `${JSON.stringify(sortedRecord, null, 2)}\n`
-    const changed = await writeIfChanged(localeEntry.filePath, nextContent)
+    const sortedRecord = sortObjectByKeys(nextRecord);
+    const nextContent = `${JSON.stringify(sortedRecord, null, 2)}\n`;
+    const changed = await writeIfChanged(localeEntry.filePath, nextContent);
 
     return {
       applied,
       skippedNonEmpty,
       skippedMissingKey,
       changedRecord: changed ? sortedRecord : undefined,
-    }
-  }
+    };
+  };
 
   const summarizeSkips = (
     skipped: AutoTranslateSkip[],
     reason: AutoTranslateSkipReason,
-  ): number => skipped.filter((entry) => entry.reason === reason).length
+  ): number => skipped.filter((entry) => entry.reason === reason).length;
 
   const runAutoTranslate = async (
     syncVersion: number,
@@ -1410,9 +1484,12 @@ export function extractedI18nPlugin(
     catalog: Map<string, CatalogEntry>,
     localeSyncResult: LocaleSyncResult,
     fullSweep: boolean,
-  ): Promise<{ summary: AutoTranslateSummary; changedLocales: Map<string, Record<string, string>> }> => {
-    const autoTranslateConfig = getAutoTranslateConfig()
-    const changedLocales = new Map<string, Record<string, string>>()
+  ): Promise<{
+    summary: AutoTranslateSummary;
+    changedLocales: Map<string, Record<string, string>>;
+  }> => {
+    const autoTranslateConfig = getAutoTranslateConfig();
+    const changedLocales = new Map<string, Record<string, string>>();
 
     if (!autoTranslateConfig) {
       return {
@@ -1424,7 +1501,7 @@ export function extractedI18nPlugin(
           staleDiscarded: 0,
         },
         changedLocales,
-      }
+      };
     }
 
     const candidates = collectAutoTranslateCandidates(
@@ -1432,19 +1509,19 @@ export function extractedI18nPlugin(
       catalog,
       localeSyncResult,
       fullSweep,
-    )
+    );
 
     const targetLocales = localeSyncResult.localeEntries.filter(
       (entry) => entry.locale !== options.sourceLocale,
-    ).length
+    ).length;
     logAutoTranslateVerbose(
-      `${colorize('> ai-start', 'cyan')} mode ${fullSweep ? 'full-sweep' : 'incremental'} locales ${targetLocales}`,
-    )
+      `${colorize("> ai-start", "cyan")} mode ${fullSweep ? "full-sweep" : "incremental"} locales ${targetLocales}`,
+    );
 
     if (candidates.size === 0) {
       logAutoTranslateVerbose(
-        `${colorize('= ai-idle', 'cyan')} no empty or missing translations to fill`,
-      )
+        `${colorize("= ai-idle", "cyan")} no empty or missing translations to fill`,
+      );
       return {
         summary: {
           requested: 0,
@@ -1454,34 +1531,34 @@ export function extractedI18nPlugin(
           staleDiscarded: 0,
         },
         changedLocales,
-      }
+      };
     }
 
     interface AutoTranslateTask {
-      localeEntry: LocaleEntry
-      items: AutoTranslateBatchInput['items']
-      chunkIndex: number
-      chunkTotal: number
+      localeEntry: LocaleEntry;
+      items: AutoTranslateBatchInput["items"];
+      chunkIndex: number;
+      chunkTotal: number;
     }
 
-    const tasks: AutoTranslateTask[] = []
-    let requested = 0
+    const tasks: AutoTranslateTask[] = [];
+    let requested = 0;
 
     for (const [localeEntry, localeItems] of candidates) {
-      requested += localeItems.length
+      requested += localeItems.length;
       logAutoTranslateVerbose(
-        `${colorize('> ai-queued', 'cyan')} ${localeEntry.locale} (${localeItems.length} keys)`,
-      )
+        `${colorize("> ai-queued", "cyan")} ${localeEntry.locale} (${localeItems.length} keys)`,
+      );
 
-      const chunks = chunkArray(localeItems, AUTO_TRANSLATE_CHUNK_SIZE)
+      const chunks = chunkArray(localeItems, AUTO_TRANSLATE_CHUNK_SIZE);
       chunks.forEach((chunk, index) => {
         tasks.push({
           localeEntry,
           items: chunk,
           chunkIndex: index + 1,
           chunkTotal: chunks.length,
-        })
-      })
+        });
+      });
     }
 
     const summary: AutoTranslateSummary = {
@@ -1490,175 +1567,194 @@ export function extractedI18nPlugin(
       skipped: 0,
       failed: 0,
       staleDiscarded: 0,
-    }
+    };
 
-    await runWithConcurrency(tasks, AUTO_TRANSLATE_CONCURRENCY, async (task) => {
-      const chunkSize = task.items.length
+    await runWithConcurrency(
+      tasks,
+      AUTO_TRANSLATE_CONCURRENCY,
+      async (task) => {
+        const chunkSize = task.items.length;
 
-      if (!isCurrentSyncVersion(syncVersion)) {
-        summary.staleDiscarded += chunkSize
+        if (!isCurrentSyncVersion(syncVersion)) {
+          summary.staleDiscarded += chunkSize;
+          logAutoTranslateVerbose(
+            `${colorize("~ ai-skipped", "yellow")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} (stale)`,
+          );
+          return;
+        }
+
+        let translated: Awaited<ReturnType<typeof translateLocaleBatch>>;
+        try {
+          translated = await translateLocaleBatch({
+            sourceLocale: options.sourceLocale,
+            targetLocale: task.localeEntry.locale,
+            aiGatewayApiKey: autoTranslateConfig.aiGatewayApiKey,
+            aiModel: autoTranslateConfig.aiModel,
+            items: task.items,
+          });
+        } catch (error) {
+          summary.failed += chunkSize;
+          loggerWarn(
+            `ai-failed ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal}: ${error instanceof Error ? error.message : "unknown error"}`,
+          );
+          return;
+        }
+
+        if (!isCurrentSyncVersion(syncVersion)) {
+          summary.staleDiscarded += chunkSize;
+          logAutoTranslateVerbose(
+            `${colorize("~ ai-skipped", "yellow")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} (stale)`,
+          );
+          return;
+        }
+
+        const placeholderMismatchCount = summarizeSkips(
+          translated.skipped,
+          "placeholder-mismatch",
+        );
+        const missingOutputCount = summarizeSkips(
+          translated.skipped,
+          "missing-output",
+        );
+        summary.skipped += translated.skipped.length;
+
+        if (placeholderMismatchCount > 0) {
+          logAutoTranslateVerbose(
+            `${colorize("~ ai-skipped", "yellow")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} placeholder-mismatch ${placeholderMismatchCount}`,
+          );
+        }
+
+        if (missingOutputCount > 0) {
+          logAutoTranslateVerbose(
+            `${colorize("~ ai-skipped", "yellow")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} missing-output ${missingOutputCount}`,
+          );
+        }
+
+        const applied = await applyAutoTranslatedValues(
+          task.localeEntry,
+          translated.translations,
+        );
+        summary.applied += applied.applied;
+        summary.skipped += applied.skippedNonEmpty + applied.skippedMissingKey;
+
+        if (applied.skippedNonEmpty > 0) {
+          logAutoTranslateVerbose(
+            `${colorize("~ ai-skipped", "yellow")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} non-empty ${applied.skippedNonEmpty}`,
+          );
+        }
+
+        if (applied.skippedMissingKey > 0) {
+          logAutoTranslateVerbose(
+            `${colorize("~ ai-skipped", "yellow")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} missing-key ${applied.skippedMissingKey}`,
+          );
+        }
+
+        if (applied.changedRecord) {
+          changedLocales.set(task.localeEntry.locale, applied.changedRecord);
+        }
+
         logAutoTranslateVerbose(
-          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} (stale)`,
-        )
-        return
-      }
-
-      let translated: Awaited<ReturnType<typeof translateLocaleBatch>>
-      try {
-        translated = await translateLocaleBatch({
-          sourceLocale: options.sourceLocale,
-          targetLocale: task.localeEntry.locale,
-          aiGatewayApiKey: autoTranslateConfig.aiGatewayApiKey,
-          aiModel: autoTranslateConfig.aiModel,
-          items: task.items,
-        })
-      } catch (error) {
-        summary.failed += chunkSize
-        loggerWarn(
-          `ai-failed ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal}: ${error instanceof Error ? error.message : 'unknown error'}`,
-        )
-        return
-      }
-
-      if (!isCurrentSyncVersion(syncVersion)) {
-        summary.staleDiscarded += chunkSize
-        logAutoTranslateVerbose(
-          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} (stale)`,
-        )
-        return
-      }
-
-      const placeholderMismatchCount = summarizeSkips(
-        translated.skipped,
-        'placeholder-mismatch',
-      )
-      const missingOutputCount = summarizeSkips(translated.skipped, 'missing-output')
-      summary.skipped += translated.skipped.length
-
-      if (placeholderMismatchCount > 0) {
-        logAutoTranslateVerbose(
-          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} placeholder-mismatch ${placeholderMismatchCount}`,
-        )
-      }
-
-      if (missingOutputCount > 0) {
-        logAutoTranslateVerbose(
-          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} missing-output ${missingOutputCount}`,
-        )
-      }
-
-      const applied = await applyAutoTranslatedValues(task.localeEntry, translated.translations)
-      summary.applied += applied.applied
-      summary.skipped += applied.skippedNonEmpty + applied.skippedMissingKey
-
-      if (applied.skippedNonEmpty > 0) {
-        logAutoTranslateVerbose(
-          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} non-empty ${applied.skippedNonEmpty}`,
-        )
-      }
-
-      if (applied.skippedMissingKey > 0) {
-        logAutoTranslateVerbose(
-          `${colorize('~ ai-skipped', 'yellow')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} missing-key ${applied.skippedMissingKey}`,
-        )
-      }
-
-      if (applied.changedRecord) {
-        changedLocales.set(task.localeEntry.locale, applied.changedRecord)
-      }
-
-      logAutoTranslateVerbose(
-        `${colorize('+ ai-translated', 'green')} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} applied ${applied.applied}`,
-      )
-    })
+          `${colorize("+ ai-translated", "green")} ${task.localeEntry.locale} chunk ${task.chunkIndex}/${task.chunkTotal} applied ${applied.applied}`,
+        );
+      },
+    );
 
     logAutoTranslateVerbose(
-      `${colorize('= ai-pass', 'cyan')}: requested ${summary.requested}, applied ${summary.applied}, skipped ${summary.skipped}, failed ${summary.failed}, stale-discarded ${summary.staleDiscarded}`,
-    )
+      `${colorize("= ai-pass", "cyan")}: requested ${summary.requested}, applied ${summary.applied}, skipped ${summary.skipped}, failed ${summary.failed}, stale-discarded ${summary.staleDiscarded}`,
+    );
 
-    return { summary, changedLocales }
-  }
+    return { summary, changedLocales };
+  };
 
-  const publishLocaleUpdates = (changedLocales: Map<string, Record<string, string>>): void => {
+  const publishLocaleUpdates = (
+    changedLocales: Map<string, Record<string, string>>,
+  ): void => {
     if (!devServer || changedLocales.size === 0) {
-      return
+      return;
     }
 
     for (const [locale, messages] of changedLocales) {
       devServer.ws.send({
-        type: 'custom',
+        type: "custom",
         event: LOCALE_UPDATE_EVENT,
         data: {
           locale,
           messages,
         },
-      })
+      });
     }
-  }
+  };
 
   const invalidateVirtualModules = (): void => {
     if (!devServer) {
-      return
+      return;
     }
 
     const moduleIds = [
       VIRTUAL_INTERNAL_ID,
       ...ADAPTERS.map((adapter) => adapterInternalId(adapter)),
-    ]
+    ];
 
     for (const moduleId of moduleIds) {
-      const module = devServer.moduleGraph.getModuleById(moduleId)
+      const module = devServer.moduleGraph.getModuleById(moduleId);
       if (module) {
-        devServer.moduleGraph.invalidateModule(module)
+        devServer.moduleGraph.invalidateModule(module);
       }
     }
-  }
+  };
 
   const refreshVirtualModules = (): void => {
     if (!devServer) {
-      return
+      return;
     }
 
-    invalidateVirtualModules()
-    devServer.ws.send({ type: 'full-reload' })
-  }
+    invalidateVirtualModules();
+    devServer.ws.send({ type: "full-reload" });
+  };
 
   const sync = async (syncVersion: number): Promise<void> => {
-    const isInitialSyncPass = !hasSyncedAtLeastOnce
-    const files = await collectSourceFiles()
-    const nextCalls = new Map<string, ExtractedCall>()
-    const dynamicWarnings: DynamicWarning[] = []
+    const isInitialSyncPass = !hasSyncedAtLeastOnce;
+    const files = await collectSourceFiles();
+    const nextCalls = new Map<string, ExtractedCall>();
+    const dynamicWarnings: DynamicWarning[] = [];
 
     for (const filePath of files) {
-      const extracted = await extractFromFile(filePath)
+      const extracted = await extractFromFile(filePath);
 
       for (const [callsite, call] of extracted.calls) {
-        nextCalls.set(callsite, call)
+        nextCalls.set(callsite, call);
       }
 
-      dynamicWarnings.push(...extracted.dynamic)
+      dynamicWarnings.push(...extracted.dynamic);
     }
 
     for (const warning of dynamicWarnings) {
       if (warnedDynamicCallsites.has(warning.callsite)) {
-        continue
+        continue;
       }
 
-      warnedDynamicCallsites.add(warning.callsite)
+      warnedDynamicCallsites.add(warning.callsite);
       loggerWarn(
         `Ignoring dynamic message at ${warning.callsite} (${warning.callee}). Use a string literal as the first argument.`,
-      )
+      );
     }
 
-    const nextCatalog = buildCatalog(nextCalls)
-    const sourceLocalePath = path.join(localesDirectory, `${options.sourceLocale}.json`)
-    const sourceBeforeParsed = await readLocaleRecord(sourceLocalePath)
-    const sourceBeforeRecord = sourceBeforeParsed?.record ?? {}
-    const report = computeSyncReport(nextCalls, nextCatalog, sourceBeforeRecord)
+    const nextCatalog = buildCatalog(nextCalls);
+    const sourceLocalePath = path.join(
+      localesDirectory,
+      `${options.sourceLocale}.json`,
+    );
+    const sourceBeforeParsed = await readLocaleRecord(sourceLocalePath);
+    const sourceBeforeRecord = sourceBeforeParsed?.record ?? {};
+    const report = computeSyncReport(
+      nextCalls,
+      nextCatalog,
+      sourceBeforeRecord,
+    );
 
-    const localeSyncResult = await syncLocaleFiles(nextCatalog)
-    report.backfilled = localeSyncResult.backfilled
-    report.localesTouched = localeSyncResult.localesTouched
+    const localeSyncResult = await syncLocaleFiles(nextCatalog);
+    report.backfilled = localeSyncResult.backfilled;
+    report.localesTouched = localeSyncResult.localesTouched;
 
     const autoTranslateResult = await runAutoTranslate(
       syncVersion,
@@ -1666,497 +1762,506 @@ export function extractedI18nPlugin(
       nextCatalog,
       localeSyncResult,
       isInitialSyncPass,
-    )
+    );
 
-    report.autoTranslateRequested = autoTranslateResult.summary.requested
-    report.autoTranslateApplied = autoTranslateResult.summary.applied
-    report.autoTranslateSkipped = autoTranslateResult.summary.skipped
-    report.autoTranslateFailed = autoTranslateResult.summary.failed
+    report.autoTranslateRequested = autoTranslateResult.summary.requested;
+    report.autoTranslateApplied = autoTranslateResult.summary.applied;
+    report.autoTranslateSkipped = autoTranslateResult.summary.skipped;
+    report.autoTranslateFailed = autoTranslateResult.summary.failed;
     report.autoTranslateStaleDiscarded =
-      autoTranslateResult.summary.staleDiscarded
+      autoTranslateResult.summary.staleDiscarded;
 
     mergeChangedLocales(
       localeSyncResult.changedLocales,
       autoTranslateResult.changedLocales,
-    )
+    );
 
-    await syncMetaFile(nextCatalog)
+    await syncMetaFile(nextCatalog);
 
-    logVerboseReport(report)
-    publishLocaleUpdates(localeSyncResult.changedLocales)
+    logVerboseReport(report);
+    publishLocaleUpdates(localeSyncResult.changedLocales);
 
-    previousCalls = nextCalls
-    hasSyncedAtLeastOnce = true
+    previousCalls = nextCalls;
+    hasSyncedAtLeastOnce = true;
 
     if (pendingVirtualReload) {
-      pendingVirtualReload = false
-      refreshVirtualModules()
+      pendingVirtualReload = false;
+      refreshVirtualModules();
     }
-  }
+  };
 
   const runSync = async (syncVersion: number): Promise<void> => {
-    const effectiveSyncVersion = Math.max(syncVersion, latestRequestedSyncVersion)
+    const effectiveSyncVersion = Math.max(
+      syncVersion,
+      latestRequestedSyncVersion,
+    );
 
     if (isSyncing) {
-      rerunRequested = true
-      return
+      rerunRequested = true;
+      return;
     }
 
-    isSyncing = true
+    isSyncing = true;
 
     try {
-      await sync(effectiveSyncVersion)
+      await sync(effectiveSyncVersion);
     } catch (error) {
       loggerWarn(
-        `Sync failed: ${error instanceof Error ? error.message : 'unknown error'}`,
-      )
+        `Sync failed: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
     } finally {
-      isSyncing = false
+      isSyncing = false;
 
       if (rerunRequested) {
-        rerunRequested = false
-        await runSync(latestRequestedSyncVersion)
+        rerunRequested = false;
+        await runSync(latestRequestedSyncVersion);
       }
     }
-  }
+  };
 
   const scheduleSync = (): void => {
     if (syncTimer) {
-      clearTimeout(syncTimer)
+      clearTimeout(syncTimer);
     }
 
-    const syncVersion = requestSyncVersion()
+    const syncVersion = requestSyncVersion();
     syncTimer = setTimeout(() => {
-      void runSync(syncVersion)
-    }, options.debounceMs)
-  }
+      void runSync(syncVersion);
+    }, options.debounceMs);
+  };
 
   const setupIncludeMatchers = (): void => {
     const rawPatterns = options.include.map((pattern) => {
       const normalized = path.isAbsolute(pattern)
         ? path.relative(rootDirectory, pattern)
-        : pattern
-      return toPosixPath(normalized)
-    })
+        : pattern;
+      return toPosixPath(normalized);
+    });
 
-    const expandedPatterns = rawPatterns.flatMap((pattern) => expandBraces(pattern))
+    const expandedPatterns = rawPatterns.flatMap((pattern) =>
+      expandBraces(pattern),
+    );
 
     includeMatchers = expandedPatterns.map((pattern) => ({
       matcher: globToRegex(pattern),
-    }))
+    }));
 
-    includeRoots = [...new Set(expandedPatterns.map((pattern) => getPatternRoot(pattern)))]
+    includeRoots = [
+      ...new Set(expandedPatterns.map((pattern) => getPatternRoot(pattern))),
+    ]
       .map((rootPattern) => path.resolve(rootDirectory, rootPattern))
-      .filter((rootPath) => isInsideDirectory(rootPath, rootDirectory))
-  }
+      .filter((rootPath) => isInsideDirectory(rootPath, rootDirectory));
+  };
 
   const setupWatchers = (server: ViteDevServer): void => {
-    const watchTargets = [localesDirectory, ...includeRoots]
-    server.watcher.add(watchTargets)
+    const watchTargets = [localesDirectory, ...includeRoots];
+    server.watcher.add(watchTargets);
 
     const resolveAbsolutePath = (filePath: string): string =>
       path.isAbsolute(filePath)
         ? path.resolve(filePath)
-        : path.resolve(rootDirectory, filePath)
+        : path.resolve(rootDirectory, filePath);
 
-    const onFileEvent = (filePath: string, event: 'add' | 'change' | 'unlink'): void => {
-      const absolutePath = resolveAbsolutePath(filePath)
+    const onFileEvent = (
+      filePath: string,
+      event: "add" | "change" | "unlink",
+    ): void => {
+      const absolutePath = resolveAbsolutePath(filePath);
 
       if (shouldIgnoreWatchEvent(absolutePath)) {
-        return
+        return;
       }
 
-      const sourceMatch = isSourceFile(absolutePath)
-      const localeMatch = isLocaleFile(absolutePath)
+      const sourceMatch = isSourceFile(absolutePath);
+      const localeMatch = isLocaleFile(absolutePath);
 
       if (!sourceMatch && !localeMatch) {
-        return
+        return;
       }
 
-      if (localeMatch && (event === 'add' || event === 'unlink')) {
-        pendingVirtualReload = true
+      if (localeMatch && (event === "add" || event === "unlink")) {
+        pendingVirtualReload = true;
       }
 
-      scheduleSync()
-    }
+      scheduleSync();
+    };
 
-    server.watcher.on('add', (filePath) => {
-      onFileEvent(filePath, 'add')
-    })
+    server.watcher.on("add", (filePath) => {
+      onFileEvent(filePath, "add");
+    });
 
-    server.watcher.on('change', (filePath) => {
-      onFileEvent(filePath, 'change')
-    })
+    server.watcher.on("change", (filePath) => {
+      onFileEvent(filePath, "change");
+    });
 
-    server.watcher.on('unlink', (filePath) => {
-      onFileEvent(filePath, 'unlink')
-    })
-  }
+    server.watcher.on("unlink", (filePath) => {
+      onFileEvent(filePath, "unlink");
+    });
+  };
 
   const ensureInitialSync = async (): Promise<void> => {
     if (hasSyncedAtLeastOnce) {
-      return
+      return;
     }
 
-    await runSync(requestSyncVersion())
-  }
+    await runSync(requestSyncVersion());
+  };
 
   const createVirtualModuleCode = async (): Promise<string> => {
-    await ensureInitialSync()
+    await ensureInitialSync();
 
-    const localeEntries = await discoverLocaleEntries()
+    const localeEntries = await discoverLocaleEntries();
     const sourceEntry = localeEntries.find(
       (entry) => entry.locale === options.sourceLocale,
-    )
+    );
 
     if (!sourceEntry) {
       throw new Error(
         `${PREFIX} Missing source locale file: ${options.sourceLocale}.json`,
-      )
+      );
     }
 
-    const availableLocales = localeEntries.map((entry) => entry.locale)
+    const availableLocales = localeEntries.map((entry) => entry.locale);
     const loaderEntries = localeEntries
       .map((entry) => {
         if (entry.locale === options.sourceLocale) {
-          return `  ${JSON.stringify(entry.locale)}: async () => sourceLocaleMessages,`
+          return `  ${JSON.stringify(entry.locale)}: async () => sourceLocaleMessages,`;
         }
 
-        return `  ${JSON.stringify(entry.locale)}: async () => (await import(${JSON.stringify(entry.importPath)})).default,`
+        return `  ${JSON.stringify(entry.locale)}: async () => (await import(${JSON.stringify(entry.importPath)})).default,`;
       })
-      .join('\n')
+      .join("\n");
 
     const runtimeSharedImport = toRootImportPath(
-      path.join(rootDirectory, 'src/i18n/runtime-shared.ts'),
+      path.join(rootDirectory, "src/i18n/runtime-shared.ts"),
       rootDirectory,
-    )
+    );
 
     const defaultLocale = availableLocales.includes(options.defaultLocale)
       ? options.defaultLocale
-      : options.sourceLocale
+      : options.sourceLocale;
 
     return [
       `import { createVirtualTranslatorController } from ${JSON.stringify(runtimeSharedImport)}`,
       `import sourceLocaleMessages from ${JSON.stringify(sourceEntry.importPath)}`,
-      '',
-      'const localeLoaders = {',
+      "",
+      "const localeLoaders = {",
       loaderEntries,
-      '}',
-      '',
-      'const hmrLocale = import.meta.hot?.data?.i18nLocale',
+      "}",
+      "",
+      "const hmrLocale = import.meta.hot?.data?.i18nLocale",
       `const initialLocale = typeof hmrLocale === "string" ? hmrLocale : ${JSON.stringify(defaultLocale)}`,
-      '',
-      'const controller = createVirtualTranslatorController({',
-      '  initialLocale,',
+      "",
+      "const controller = createVirtualTranslatorController({",
+      "  initialLocale,",
       `  sourceLocale: ${JSON.stringify(options.sourceLocale)},`,
       `  availableLocales: ${JSON.stringify(availableLocales)},`,
-      `  jsx: ${options.jsx ? 'true' : 'false'},`,
-      '  initialMessages: sourceLocaleMessages,',
-      '  loadLocale: async (locale) => {',
-      '    const loader = localeLoaders[locale]',
-      '    if (!loader) {',
-      '      throw new Error(`Unknown locale: ${locale}`)',
-      '    }',
-      '    return await loader()',
-      '  },',
-      '})',
-      '',
-      'export const t = controller.t',
-      'export default t',
-      '',
-      'if (import.meta.hot) {',
-      '  import.meta.hot.dispose((data) => {',
-      '    data.i18nLocale = t.getLocale()',
-      '  })',
+      "  initialMessages: sourceLocaleMessages,",
+      "  loadLocale: async (locale) => {",
+      "    const loader = localeLoaders[locale]",
+      "    if (!loader) {",
+      "      throw new Error(`Unknown locale: ${locale}`)",
+      "    }",
+      "    return await loader()",
+      "  },",
+      "})",
+      "",
+      "export const t = controller.t",
+      "export default t",
+      "",
+      "if (import.meta.hot) {",
+      "  import.meta.hot.dispose((data) => {",
+      "    data.i18nLocale = t.getLocale()",
+      "  })",
       `  import.meta.hot.on(${JSON.stringify(LOCALE_UPDATE_EVENT)}, (payload) => {`,
       '    if (!payload || typeof payload !== "object") {',
-      '      return',
-      '    }',
-      '    const data = payload',
+      "      return",
+      "    }",
+      "    const data = payload",
       '    if (typeof data.locale !== "string" || !data.messages || typeof data.messages !== "object") {',
-      '      return',
-      '    }',
-      '    controller.applyLocalePatch(data.locale, data.messages)',
-      '  })',
-      '}',
-      '',
-    ].join('\n')
-  }
+      "      return",
+      "    }",
+      "    controller.applyLocalePatch(data.locale, data.messages)",
+      "  })",
+      "}",
+      "",
+    ].join("\n");
+  };
 
   const createAdapterModuleCode = (adapter: AdapterName): string => {
-    if (adapter === 'react') {
+    if (adapter === "react") {
       return [
         'import { cloneElement, isValidElement, useSyncExternalStore } from "react"',
         'import { t as baseT } from "virtual:i18n"',
-        '',
-        'const withStableKeys = (value) => {',
-        '  if (!Array.isArray(value)) {',
-        '    return value',
-        '  }',
-        '  return value.map((chunk, index) => {',
-        '    if (isValidElement(chunk)) {',
-        '      return cloneElement(chunk, { key: index })',
-        '    }',
-        '    return chunk',
-        '  })',
-        '}',
-        '',
-        'const t = ((message, values) => withStableKeys(baseT(message, values)))',
-        't.setLocale = baseT.setLocale',
-        't.preload = baseT.preload',
-        't.getLocale = baseT.getLocale',
-        't.getAvailableLocales = baseT.getAvailableLocales',
-        't.subscribe = baseT.subscribe',
-        't.getSnapshot = baseT.getSnapshot',
-        '',
-        'export { t }',
-        '',
-        'export function useI18n() {',
-        '  const snapshot = useSyncExternalStore(t.subscribe, t.getSnapshot, t.getSnapshot)',
-        '  return {',
-        '    t,',
-        '    locale: snapshot.locale,',
-        '    version: snapshot.version,',
-        '    setLocale: t.setLocale,',
-        '    preload: t.preload,',
-        '    availableLocales: t.getAvailableLocales(),',
-        '  }',
-        '}',
-        '',
-      ].join('\n')
+        "",
+        "const withStableKeys = (value) => {",
+        "  if (!Array.isArray(value)) {",
+        "    return value",
+        "  }",
+        "  return value.map((chunk, index) => {",
+        "    if (isValidElement(chunk)) {",
+        "      return cloneElement(chunk, { key: index })",
+        "    }",
+        "    return chunk",
+        "  })",
+        "}",
+        "",
+        "const t = ((message, values) => withStableKeys(baseT(message, values)))",
+        "t.setLocale = baseT.setLocale",
+        "t.preload = baseT.preload",
+        "t.getLocale = baseT.getLocale",
+        "t.getAvailableLocales = baseT.getAvailableLocales",
+        "t.subscribe = baseT.subscribe",
+        "t.getSnapshot = baseT.getSnapshot",
+        "",
+        "export { t }",
+        "",
+        "export function useI18n() {",
+        "  const snapshot = useSyncExternalStore(t.subscribe, t.getSnapshot, t.getSnapshot)",
+        "  return {",
+        "    t,",
+        "    locale: snapshot.locale,",
+        "    version: snapshot.version,",
+        "    setLocale: t.setLocale,",
+        "    preload: t.preload,",
+        "    availableLocales: t.getAvailableLocales(),",
+        "  }",
+        "}",
+        "",
+      ].join("\n");
     }
 
-    if (adapter === 'react-signals') {
+    if (adapter === "react-signals") {
       return [
         'import { signal } from "@preact/signals-react"',
         'import { cloneElement, isValidElement } from "react"',
         'import { t as baseT } from "virtual:i18n"',
-        '',
-        'const withStableKeys = (value) => {',
-        '  if (!Array.isArray(value)) {',
-        '    return value',
-        '  }',
-        '  return value.map((chunk, index) => {',
-        '    if (isValidElement(chunk)) {',
-        '      return cloneElement(chunk, { key: index })',
-        '    }',
-        '    return chunk',
-        '  })',
-        '}',
-        '',
-        'export const snapshotSignal = signal(baseT.getSnapshot())',
-        'export const localeSignal = signal(snapshotSignal.value.locale)',
-        'export const versionSignal = signal(snapshotSignal.value.version)',
-        'export const availableLocales = baseT.getAvailableLocales()',
-        '',
-        'const syncSnapshot = () => {',
-        '  const snapshot = baseT.getSnapshot()',
-        '  snapshotSignal.value = snapshot',
-        '  localeSignal.value = snapshot.locale',
-        '  versionSignal.value = snapshot.version',
-        '}',
-        '',
-        'const unsubscribe = baseT.subscribe(syncSnapshot)',
-        '',
-        'if (import.meta.hot) {',
-        '  import.meta.hot.dispose(() => {',
-        '    unsubscribe()',
-        '  })',
-        '}',
-        '',
-        'const t = ((message, values) => {',
-        '  versionSignal.value',
-        '  return withStableKeys(baseT(message, values))',
-        '})',
-        't.setLocale = baseT.setLocale',
-        't.preload = baseT.preload',
-        't.getLocale = baseT.getLocale',
-        't.getAvailableLocales = baseT.getAvailableLocales',
-        't.subscribe = baseT.subscribe',
-        't.getSnapshot = baseT.getSnapshot',
-        '',
-        'export { t }',
-        'export default t',
-        '',
-      ].join('\n')
+        "",
+        "const withStableKeys = (value) => {",
+        "  if (!Array.isArray(value)) {",
+        "    return value",
+        "  }",
+        "  return value.map((chunk, index) => {",
+        "    if (isValidElement(chunk)) {",
+        "      return cloneElement(chunk, { key: index })",
+        "    }",
+        "    return chunk",
+        "  })",
+        "}",
+        "",
+        "export const snapshotSignal = signal(baseT.getSnapshot())",
+        "export const localeSignal = signal(snapshotSignal.value.locale)",
+        "export const versionSignal = signal(snapshotSignal.value.version)",
+        "export const availableLocales = baseT.getAvailableLocales()",
+        "",
+        "const syncSnapshot = () => {",
+        "  const snapshot = baseT.getSnapshot()",
+        "  snapshotSignal.value = snapshot",
+        "  localeSignal.value = snapshot.locale",
+        "  versionSignal.value = snapshot.version",
+        "}",
+        "",
+        "const unsubscribe = baseT.subscribe(syncSnapshot)",
+        "",
+        "if (import.meta.hot) {",
+        "  import.meta.hot.dispose(() => {",
+        "    unsubscribe()",
+        "  })",
+        "}",
+        "",
+        "const t = ((message, values) => {",
+        "  versionSignal.value",
+        "  return withStableKeys(baseT(message, values))",
+        "})",
+        "t.setLocale = baseT.setLocale",
+        "t.preload = baseT.preload",
+        "t.getLocale = baseT.getLocale",
+        "t.getAvailableLocales = baseT.getAvailableLocales",
+        "t.subscribe = baseT.subscribe",
+        "t.getSnapshot = baseT.getSnapshot",
+        "",
+        "export { t }",
+        "export default t",
+        "",
+      ].join("\n");
     }
 
-    if (adapter === 'preact') {
+    if (adapter === "preact") {
       return [
         'import { useSyncExternalStore } from "preact/hooks"',
         'import { t } from "virtual:i18n"',
-        '',
-        'export { t }',
-        '',
-        'export function useI18n() {',
-        '  const snapshot = useSyncExternalStore(t.subscribe, t.getSnapshot, t.getSnapshot)',
-        '  return {',
-        '    t,',
-        '    locale: snapshot.locale,',
-        '    version: snapshot.version,',
-        '    setLocale: t.setLocale,',
-        '    preload: t.preload,',
-        '    availableLocales: t.getAvailableLocales(),',
-        '  }',
-        '}',
-        '',
-      ].join('\n')
+        "",
+        "export { t }",
+        "",
+        "export function useI18n() {",
+        "  const snapshot = useSyncExternalStore(t.subscribe, t.getSnapshot, t.getSnapshot)",
+        "  return {",
+        "    t,",
+        "    locale: snapshot.locale,",
+        "    version: snapshot.version,",
+        "    setLocale: t.setLocale,",
+        "    preload: t.preload,",
+        "    availableLocales: t.getAvailableLocales(),",
+        "  }",
+        "}",
+        "",
+      ].join("\n");
     }
 
-    if (adapter === 'vue') {
+    if (adapter === "vue") {
       return [
         'import { computed, onScopeDispose, shallowRef } from "vue"',
         'import { t } from "virtual:i18n"',
-        '',
-        'export { t }',
-        '',
-        'export function useI18n() {',
-        '  const snapshot = shallowRef(t.getSnapshot())',
-        '  const unsubscribe = t.subscribe(() => {',
-        '    snapshot.value = t.getSnapshot()',
-        '  })',
-        '  onScopeDispose(unsubscribe)',
-        '',
-        '  return {',
-        '    t,',
-        '    locale: computed(() => snapshot.value.locale),',
-        '    version: computed(() => snapshot.value.version),',
-        '    setLocale: t.setLocale,',
-        '    preload: t.preload,',
-        '    availableLocales: t.getAvailableLocales(),',
-        '  }',
-        '}',
-        '',
-      ].join('\n')
+        "",
+        "export { t }",
+        "",
+        "export function useI18n() {",
+        "  const snapshot = shallowRef(t.getSnapshot())",
+        "  const unsubscribe = t.subscribe(() => {",
+        "    snapshot.value = t.getSnapshot()",
+        "  })",
+        "  onScopeDispose(unsubscribe)",
+        "",
+        "  return {",
+        "    t,",
+        "    locale: computed(() => snapshot.value.locale),",
+        "    version: computed(() => snapshot.value.version),",
+        "    setLocale: t.setLocale,",
+        "    preload: t.preload,",
+        "    availableLocales: t.getAvailableLocales(),",
+        "  }",
+        "}",
+        "",
+      ].join("\n");
     }
 
-    if (adapter === 'svelte') {
+    if (adapter === "svelte") {
       return [
         'import { derived, readable } from "svelte/store"',
         'import { t } from "virtual:i18n"',
-        '',
-        'export { t }',
-        '',
-        'export const i18nSnapshot = readable(t.getSnapshot(), (set) => {',
-        '  const unsubscribe = t.subscribe(() => {',
-        '    set(t.getSnapshot())',
-        '  })',
-        '  return unsubscribe',
-        '})',
-        '',
-        'export const locale = derived(i18nSnapshot, (snapshot) => snapshot.locale)',
-        'export const version = derived(i18nSnapshot, (snapshot) => snapshot.version)',
-        'export const setLocale = t.setLocale',
-        'export const preload = t.preload',
-        'export const getAvailableLocales = t.getAvailableLocales',
-        '',
-      ].join('\n')
+        "",
+        "export { t }",
+        "",
+        "export const i18nSnapshot = readable(t.getSnapshot(), (set) => {",
+        "  const unsubscribe = t.subscribe(() => {",
+        "    set(t.getSnapshot())",
+        "  })",
+        "  return unsubscribe",
+        "})",
+        "",
+        "export const locale = derived(i18nSnapshot, (snapshot) => snapshot.locale)",
+        "export const version = derived(i18nSnapshot, (snapshot) => snapshot.version)",
+        "export const setLocale = t.setLocale",
+        "export const preload = t.preload",
+        "export const getAvailableLocales = t.getAvailableLocales",
+        "",
+      ].join("\n");
     }
 
     return [
       'import { createSignal, onCleanup } from "solid-js"',
       'import { t } from "virtual:i18n"',
-      '',
-      'export { t }',
-      '',
-      'export function useI18n() {',
-      '  const [snapshot, setSnapshot] = createSignal(t.getSnapshot())',
-      '  const unsubscribe = t.subscribe(() => {',
-      '    setSnapshot(t.getSnapshot())',
-      '  })',
-      '  onCleanup(unsubscribe)',
-      '',
-      '  return {',
-      '    t,',
-      '    locale: () => snapshot().locale,',
-      '    version: () => snapshot().version,',
-      '    setLocale: t.setLocale,',
-      '    preload: t.preload,',
-      '    availableLocales: t.getAvailableLocales(),',
-      '  }',
-      '}',
-      '',
-    ].join('\n')
-  }
+      "",
+      "export { t }",
+      "",
+      "export function useI18n() {",
+      "  const [snapshot, setSnapshot] = createSignal(t.getSnapshot())",
+      "  const unsubscribe = t.subscribe(() => {",
+      "    setSnapshot(t.getSnapshot())",
+      "  })",
+      "  onCleanup(unsubscribe)",
+      "",
+      "  return {",
+      "    t,",
+      "    locale: () => snapshot().locale,",
+      "    version: () => snapshot().version,",
+      "    setLocale: t.setLocale,",
+      "    preload: t.preload,",
+      "    availableLocales: t.getAvailableLocales(),",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+  };
 
   return {
-    name: 'vite-plugin-extracted-i18n',
+    name: "vite-plugin-extracted-i18n",
     async resolveId(source) {
       if (source === VIRTUAL_PUBLIC_ID) {
-        return VIRTUAL_INTERNAL_ID
+        return VIRTUAL_INTERNAL_ID;
       }
 
       for (const adapter of ADAPTERS) {
         if (source === adapterPublicId(adapter)) {
-          return adapterInternalId(adapter)
+          return adapterInternalId(adapter);
         }
       }
 
-      return null
+      return null;
     },
     async load(id) {
       if (id === VIRTUAL_INTERNAL_ID) {
-        return await createVirtualModuleCode()
+        return await createVirtualModuleCode();
       }
 
       for (const adapter of ADAPTERS) {
         if (id === adapterInternalId(adapter)) {
-          return createAdapterModuleCode(adapter)
+          return createAdapterModuleCode(adapter);
         }
       }
 
-      return null
+      return null;
     },
     configResolved(resolvedConfig) {
-      config = resolvedConfig
-      rootDirectory = config.root
-      localesDirectory = path.resolve(rootDirectory, options.localesDir)
-      metaFilePath = path.join(localesDirectory, META_FILENAME)
-      setupIncludeMatchers()
+      config = resolvedConfig;
+      rootDirectory = config.root;
+      localesDirectory = path.resolve(rootDirectory, options.localesDir);
+      metaFilePath = path.join(localesDirectory, META_FILENAME);
+      setupIncludeMatchers();
     },
     async buildStart() {
-      if (config.command === 'build') {
-        await runSync(requestSyncVersion())
+      if (config.command === "build") {
+        await runSync(requestSyncVersion());
       }
     },
     configureServer(server) {
-      devServer = server
-      setupWatchers(server)
-      scheduleSync()
+      devServer = server;
+      setupWatchers(server);
+      scheduleSync();
     },
     async handleHotUpdate(ctx) {
-      const absolutePath = path.resolve(ctx.file)
+      const absolutePath = path.resolve(ctx.file);
 
       if (!isLocaleFile(absolutePath)) {
-        return
+        return;
       }
 
       if (wasRecentlyWritten(absolutePath)) {
-        return
+        return;
       }
 
-      const locale = localeFromPath(absolutePath)
+      const locale = localeFromPath(absolutePath);
 
       try {
-        const raw = await ctx.read()
-        const parsed = JSON.parse(raw) as unknown
-        const record = toRecord(parsed)
+        const raw = await ctx.read();
+        const parsed = JSON.parse(raw) as unknown;
+        const record = toRecord(parsed);
 
         if (!record) {
-          return
+          return;
         }
 
         ctx.server.ws.send({
-          type: 'custom',
+          type: "custom",
           event: LOCALE_UPDATE_EVENT,
           data: {
             locale,
             messages: record,
           },
-        })
+        });
       } catch {
         // Ignore invalid JSON while user is editing.
       }
     },
-  }
+  };
 }

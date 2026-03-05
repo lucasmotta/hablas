@@ -8,36 +8,32 @@ export type PrimitiveValue = string | number | boolean | null | undefined | Date
 
 export type InterpolationValue = PrimitiveValue | ((value: string) => unknown)
 
-type InterpolationValueFor<JSX extends boolean> = JSX extends false
-  ? PrimitiveValue
-  : InterpolationValue
-
 export type PlaceholderNames<Message extends string> =
   Message extends `${string}{${infer Placeholder}}${infer Rest}`
     ? Placeholder | PlaceholderNames<Rest>
     : never
 
-type ValuesForMessage<Message extends string, JSX extends boolean> = {
-  [K in PlaceholderNames<Message>]: InterpolationValueFor<JSX>
+type ValuesForMessage<Message extends string> = {
+  [K in PlaceholderNames<Message>]: InterpolationValue
 }
 
-type ValuesArg<Message extends string, JSX extends boolean> =
+type ValuesArg<Message extends string> =
   [PlaceholderNames<Message>] extends [never]
-    ? [values?: Record<string, InterpolationValueFor<JSX>>]
-    : [values: ValuesForMessage<Message, JSX>]
+    ? [values?: Record<string, InterpolationValue>]
+    : [values: ValuesForMessage<Message>]
 
-type TranslatorReturn<JSX extends boolean> = JSX extends false ? string : string | unknown
+type TranslatorReturn = string | unknown
 
 export interface TranslatorSnapshot {
   locale: string
   version: number
 }
 
-export interface VirtualTranslator<JSX extends boolean = false> {
+export interface VirtualTranslator {
   <const Message extends string>(
     message: Message,
-    ...args: ValuesArg<Message, JSX>
-  ): TranslatorReturn<JSX>
+    ...args: ValuesArg<Message>
+  ): TranslatorReturn
   setLocale(locale: string): Promise<void>
   preload(locale: string): Promise<void>
   getLocale(): string
@@ -46,17 +42,16 @@ export interface VirtualTranslator<JSX extends boolean = false> {
   getSnapshot(): TranslatorSnapshot
 }
 
-export interface CreateVirtualTranslatorConfig<JSX extends boolean> {
+export interface CreateVirtualTranslatorConfig {
   initialLocale: string
   sourceLocale: string
   availableLocales: string[]
-  jsx: JSX
   initialMessages: Record<string, string>
   loadLocale(locale: string): Promise<Record<string, string>>
 }
 
-export interface VirtualTranslatorController<JSX extends boolean = false> {
-  t: VirtualTranslator<JSX>
+export interface VirtualTranslatorController {
+  t: VirtualTranslator
   applyLocalePatch(locale: string, messages: Record<string, unknown>): void
 }
 
@@ -80,31 +75,6 @@ function normalizeMessages(messages: Record<string, unknown>): Record<string, st
 
 function hasUsableTranslation(value: string | undefined): value is string {
   return typeof value === 'string' && value.trim().length > 0
-}
-
-function formatAsString(
-  template: string,
-  values: Record<string, InterpolationValue>,
-): string {
-  const normalizedValues: Record<string, string> = {}
-
-  for (const [placeholder, value] of Object.entries(values)) {
-    if (typeof value === 'function') {
-      throw new Error(
-        `Function interpolation is disabled. Enable jsx mode to use formatter for "${placeholder}".`,
-      )
-    }
-
-    normalizedValues[placeholder] = primitiveToString(value)
-  }
-
-  return template.replace(PLACEHOLDER_REGEX, (_match, placeholder: string) => {
-    if (placeholder in normalizedValues) {
-      return normalizedValues[placeholder] ?? ''
-    }
-
-    return `{${placeholder}}`
-  })
 }
 
 function formatAsRichValue(
@@ -150,9 +120,9 @@ function formatAsRichValue(
   return chunks
 }
 
-export function createVirtualTranslatorController<JSX extends boolean>(
-  config: CreateVirtualTranslatorConfig<JSX>,
-): VirtualTranslatorController<JSX> {
+export function createVirtualTranslatorController(
+  config: CreateVirtualTranslatorConfig,
+): VirtualTranslatorController {
   const knownLocales = [...new Set(config.availableLocales)]
   if (!knownLocales.includes(config.sourceLocale)) {
     knownLocales.push(config.sourceLocale)
@@ -252,21 +222,17 @@ export function createVirtualTranslatorController<JSX extends boolean>(
 
   const t = (<const Message extends string>(
     message: Message,
-    ...args: ValuesArg<Message, JSX>
-  ): TranslatorReturn<JSX> => {
+    ...args: ValuesArg<Message>
+  ): TranslatorReturn => {
     const values = args[0] as Record<string, InterpolationValue> | undefined
     const template = getTemplate(message)
 
     if (!values || Object.keys(values).length === 0) {
-      return template as TranslatorReturn<JSX>
+      return template as TranslatorReturn
     }
 
-    if (config.jsx) {
-      return formatAsRichValue(template, values) as TranslatorReturn<JSX>
-    }
-
-    return formatAsString(template, values) as TranslatorReturn<JSX>
-  }) as VirtualTranslator<JSX>
+    return formatAsRichValue(template, values) as TranslatorReturn
+  }) as VirtualTranslator
 
   t.setLocale = setLocale
   t.preload = preload

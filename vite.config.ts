@@ -18,11 +18,7 @@ export default defineConfig(({ mode }) => {
         sourceLocale: "en",
         include: ["src/**/*.{js,jsx,ts,tsx}"],
         removeUnused: true,
-        newLocaleFill: "empty",
-        jsx: true,
-        functions: ["t"],
         descriptionTag: "i18n",
-        catalogFormat: "json",
         debounceMs: 120,
         verbose: true,
         autoTranslate: {

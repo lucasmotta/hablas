@@ -8,7 +8,7 @@ This project includes a Vite plugin that extracts literal-first translation call
 - Generates deterministic keys using FormatJS-style hashing: `[sha512:contenthash:base64:6]`.
 - Syncs `locales/*.json` on startup and on file changes.
 - Adds missing keys and removes unused keys.
-- Backfills new or empty locale files with `newLocaleFill` strategy (`copy-source` or `empty`).
+- Backfills new or empty locale files with empty values (`""`) for non-source locales.
 - Exposes a callable virtual runtime (`virtual:i18n`) with async locale switching.
 - Lazy-loads non-default locale dictionaries on demand.
 - Pushes locale HMR updates to the browser without full reload for regular dictionary edits.
@@ -27,21 +27,12 @@ extractedI18nPlugin({
   defaultLocale: 'en',
   include: ['src/**/*.{js,jsx,ts,tsx}'],
   removeUnused: true,
-  newLocaleFill: 'empty', // or 'copy-source'
   autoTranslate: false, // or { aiGatewayApiKey, aiModel }
-  jsx: true,
-  functions: ['t'],
   descriptionTag: 'i18n',
-  catalogFormat: 'json',
   debounceMs: 120,
   verbose: true,
 })
 ```
-
-`newLocaleFill` options:
-
-- `'copy-source'`: new keys are initialized with the source message.
-- `'empty'`: new keys are initialized with an empty string (`""`).
 
 ## Auto-translation
 
@@ -115,6 +106,7 @@ unsubscribe()
 Behavior:
 
 - `t(...)` is synchronous.
+- `virtual:i18n` accepts placeholder values as primitives or functions that return strings.
 - `setLocale` is async and atomic (UI notifications happen after dictionary load + swap).
 - Fallback chain is: active locale dictionary -> source locale dictionary -> original message literal.
 - On `setLocale` load failure, locale remains unchanged and the promise rejects.

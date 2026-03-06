@@ -90,6 +90,22 @@ Behavior:
 import { t } from 'virtual:i18n'
 
 t('Hello {name}', { name: 'Lucas' })
+t.plural(
+  'count',
+  {
+    one: 'You have {count} item',
+    other: 'You have {count} items',
+  },
+  { count: 2 },
+)
+t.select(
+  'role',
+  {
+    admin: 'Welcome back, admin',
+    other: 'Welcome back',
+  },
+  { role: 'admin' },
+)
 
 await t.preload('pt')
 await t.setLocale('pt')
@@ -107,6 +123,7 @@ Behavior:
 
 - `t(...)` is synchronous.
 - `virtual:i18n` accepts placeholder values as primitives or functions that return strings.
+- `t.plural(...)` and `t.select(...)` compile to ICU message format and share the same extraction/lookup pipeline.
 - `setLocale` is async and atomic (UI notifications happen after dictionary load + swap).
 - Fallback chain is: active locale dictionary -> source locale dictionary -> original message literal.
 - On `setLocale` load failure, locale remains unchanged and the promise rejects.

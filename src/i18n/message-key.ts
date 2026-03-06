@@ -1,10 +1,12 @@
 import { sha512 } from '@noble/hashes/sha2.js'
 import { utf8ToBytes } from '@noble/hashes/utils.js'
+import { parseIcuExpression } from './icu'
 
-const PLACEHOLDER_REGEX = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g
+const PLACEHOLDER_REGEX = /\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}/g
 const HASH_KEY_LENGTH = 6
 const BASE64_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const IDENTIFIER_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 function bytesToBase64(bytes: Uint8Array): string {
   let result = ''
@@ -42,14 +44,66 @@ export function messageToKey(message: string): string {
   return bytesToBase64(digest).slice(0, HASH_KEY_LENGTH)
 }
 
-export function extractPlaceholders(message: string): string[] {
-  const placeholders = new Set<string>()
-  for (const match of message.matchAll(PLACEHOLDER_REGEX)) {
-    const [, placeholder] = match
-    if (placeholder) {
-      placeholders.add(placeholder)
+function readBalancedBraces(source: string, start: number): { end: number } | null {
+  if (source[start] !== '{') {
+    return null
+  }
+
+  let depth = 0
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index]
+    if (char === '{') {
+      depth += 1
+      continue
+    }
+
+    if (char === '}') {
+      depth -= 1
+      if (depth === 0) {
+        return { end: index }
+      }
     }
   }
+
+  return null
+}
+
+function collectPlaceholders(message: string, placeholders: Set<string>): void {
+  let index = 0
+
+  while (index < message.length) {
+    const braceIndex = message.indexOf('{', index)
+    if (braceIndex === -1) {
+      break
+    }
+
+    const range = readBalancedBraces(message, braceIndex)
+    if (!range) {
+      break
+    }
+
+    const content = message.slice(braceIndex + 1, range.end)
+    const parsed = parseIcuExpression(content)
+
+    if (parsed) {
+      placeholders.add(parsed.variable)
+      for (const formMessage of Object.values(parsed.forms)) {
+        collectPlaceholders(formMessage, placeholders)
+      }
+    } else {
+      const placeholder = content.trim()
+      if (IDENTIFIER_REGEX.test(placeholder)) {
+        placeholders.add(placeholder)
+      }
+    }
+
+    index = range.end + 1
+  }
+}
+
+export function extractPlaceholders(message: string): string[] {
+  const placeholders = new Set<string>()
+  collectPlaceholders(message, placeholders)
 
   return [...placeholders].sort((left, right) => left.localeCompare(right))
 }

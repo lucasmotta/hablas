@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import type { Plugin, ResolvedConfig, ViteDevServer } from "vite";
 import * as ts from "typescript";
 import { extractPlaceholders, messageToKey } from "../src/i18n/message-key";
+import { buildIcuMessage, type IcuForms, type IcuKind } from "../src/i18n/icu";
 import {
   type AutoTranslateBatchInput,
   type AutoTranslateSkip,
@@ -457,6 +458,66 @@ function readStaticMessage(expression: ts.Expression): string | null {
   return null;
 }
 
+function readIcuFormsObject(expression: ts.Expression): IcuForms | null {
+  if (!ts.isObjectLiteralExpression(expression)) {
+    return null;
+  }
+
+  const forms: IcuForms = {};
+
+  for (const property of expression.properties) {
+    if (!ts.isPropertyAssignment(property)) {
+      return null;
+    }
+
+    let selector: string | null = null;
+    if (ts.isIdentifier(property.name)) {
+      selector = property.name.text;
+    } else if (ts.isStringLiteralLike(property.name)) {
+      selector = property.name.text;
+    }
+
+    if (!selector) {
+      return null;
+    }
+
+    const message = readStaticMessage(property.initializer);
+    if (message === null) {
+      return null;
+    }
+
+    forms[selector] = message;
+  }
+
+  return forms;
+}
+
+function readMessageFromHelperCall(
+  kind: IcuKind,
+  node: ts.CallExpression,
+): string | null {
+  const [variableArgument, formsArgument] = node.arguments;
+  if (!variableArgument || !formsArgument) {
+    return null;
+  }
+
+  const variable = readStaticMessage(variableArgument);
+  if (!variable) {
+    return null;
+  }
+
+  const forms = readIcuFormsObject(formsArgument);
+  if (!forms) {
+    return null;
+  }
+
+  try {
+    return buildIcuMessage(kind, variable, forms);
+  } catch {
+    return null;
+  }
+}
+
 function normalizeCommentText(rawComment: string): string {
   if (rawComment.startsWith("//")) {
     return rawComment.slice(2).trim();
@@ -650,7 +711,7 @@ function toRecord(value: unknown): Record<string, string> | null {
 /**
  * Vite plugin that:
  *
- * - extracts literal-first `t(...)` messages from source files
+ * - extracts literal-first `t(...)`, `t.plural(...)`, and `t.select(...)` messages
  * - syncs locale JSON files on startup and watch events
  * - emits virtual runtime modules (`virtual:i18n` and framework adapters)
  * - optionally auto-translates empty target-locale values via AI SDK
@@ -818,7 +879,7 @@ export function extractedI18nPlugin(
       if (ts.isCallExpression(node)) {
         const calleeName = getCalleeName(node.expression);
 
-        if (calleeName === "t") {
+        if (calleeName === "t" || calleeName === "t.plural" || calleeName === "t.select") {
           const [firstArgument] = node.arguments;
           const { line, character } = sourceFile.getLineAndCharacterOfPosition(
             node.getStart(sourceFile),
@@ -828,7 +889,12 @@ export function extractedI18nPlugin(
           if (!firstArgument) {
             dynamic.push({ callsite, callee: calleeName });
           } else {
-            const message = readStaticMessage(firstArgument);
+            const message =
+              calleeName === "t"
+                ? readStaticMessage(firstArgument)
+                : calleeName === "t.plural"
+                  ? readMessageFromHelperCall("plural", node)
+                  : readMessageFromHelperCall("select", node);
 
             if (message === null) {
               dynamic.push({ callsite, callee: calleeName });
@@ -1735,7 +1801,7 @@ export function extractedI18nPlugin(
 
       warnedDynamicCallsites.add(warning.callsite);
       loggerWarn(
-        `Ignoring dynamic message at ${warning.callsite} (${warning.callee}). Use a string literal as the first argument.`,
+        `Ignoring dynamic message at ${warning.callsite} (${warning.callee}). Use static literal arguments for extracted translations.`,
       );
     }
 
@@ -2007,6 +2073,8 @@ export function extractedI18nPlugin(
         "}",
         "",
         "const t = ((message, values) => withStableKeys(baseT(message, values)))",
+        "t.plural = (variable, forms, values) => withStableKeys(baseT.plural(variable, forms, values))",
+        "t.select = (variable, forms, values) => withStableKeys(baseT.select(variable, forms, values))",
         "t.setLocale = baseT.setLocale",
         "t.preload = baseT.preload",
         "t.getLocale = baseT.getLocale",
@@ -2073,6 +2141,14 @@ export function extractedI18nPlugin(
         "  versionSignal.value",
         "  return withStableKeys(baseT(message, values))",
         "})",
+        "t.plural = (variable, forms, values) => {",
+        "  versionSignal.value",
+        "  return withStableKeys(baseT.plural(variable, forms, values))",
+        "}",
+        "t.select = (variable, forms, values) => {",
+        "  versionSignal.value",
+        "  return withStableKeys(baseT.select(variable, forms, values))",
+        "}",
         "t.setLocale = baseT.setLocale",
         "t.preload = baseT.preload",
         "t.getLocale = baseT.getLocale",

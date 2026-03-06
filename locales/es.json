@@ -1,7 +1,8 @@
 {
   "jIj2OQ": "Haz clic en los logotipos de {vite} y {react} para obtener más información",
-  "mdwwWp": "La cuenta es {count}",
   "O/XBh9": "La cuenta doble es {count}",
   "p88n0U": "Edita {file} y guarda para probar HMR",
+  "RZ0zDv": "{count, plural, =0 {Tu carrito está vacío} =3 {} one {Tienes {count} artículo en tu carrito} other {Tienes {count} artículos en tu carrito}}",
+  "S6AUaE": "{gender, select, female {Soy una mujer} male {Soy un hombre} other {No especificado}}",
   "tYWAUR": "¡Vite + React!"
 }

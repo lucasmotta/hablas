@@ -10,22 +10,8 @@
       "references": [
         {
           "file": "src/App.tsx",
-          "line": 46,
+          "line": 65,
           "column": 10
-        }
-      ]
-    },
-    "mdwwWp": {
-      "sourceMessage": "Count is {count}",
-      "description": "Label used in the counter button",
-      "placeholders": [
-        "count"
-      ],
-      "references": [
-        {
-          "file": "src/App.tsx",
-          "line": 12,
-          "column": 24
         }
       ]
     },
@@ -37,7 +23,7 @@
       "references": [
         {
           "file": "src/App.tsx",
-          "line": 25,
+          "line": 43,
           "column": 11
         }
       ]
@@ -50,8 +36,34 @@
       "references": [
         {
           "file": "src/App.tsx",
-          "line": 43,
+          "line": 61,
           "column": 13
+        }
+      ]
+    },
+    "RZ0zDv": {
+      "sourceMessage": "{count, plural, =0 {Your cart is empty} =3 {} one {You have {count} item in your cart} other {You have {count} items in your cart}}",
+      "placeholders": [
+        "count"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 21,
+          "column": 24
+        }
+      ]
+    },
+    "S6AUaE": {
+      "sourceMessage": "{gender, select, female {I am a female} male {I am a male} other {Undisclosed}}",
+      "placeholders": [
+        "gender"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 11,
+          "column": 18
         }
       ]
     },
@@ -61,7 +73,7 @@
       "references": [
         {
           "file": "src/App.tsx",
-          "line": 24,
+          "line": 42,
           "column": 12
         }
       ]

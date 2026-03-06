@@ -1,8 +1,7 @@
 import { createGateway } from "@ai-sdk/gateway";
 import { generateObject } from "ai";
 import { z } from "zod";
-
-const PLACEHOLDER_REGEX = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+import { extractPlaceholders } from "../src/i18n/message-key";
 
 export type AutoTranslateSkipReason = "placeholder-mismatch" | "missing-output";
 
@@ -40,22 +39,9 @@ const TRANSLATION_SCHEMA = z.object({
   ),
 });
 
-function extractPlaceholderSet(message: string): Set<string> {
-  const placeholders = new Set<string>();
-
-  for (const match of message.matchAll(PLACEHOLDER_REGEX)) {
-    const [, placeholder] = match;
-    if (placeholder) {
-      placeholders.add(placeholder);
-    }
-  }
-
-  return placeholders;
-}
-
 function placeholdersMatch(expected: string[], message: string): boolean {
   const expectedSet = new Set(expected);
-  const actualSet = extractPlaceholderSet(message);
+  const actualSet = new Set(extractPlaceholders(message));
 
   if (expectedSet.size !== actualSet.size) {
     return false;

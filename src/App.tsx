@@ -8,8 +8,26 @@ function App() {
   const [count, setCount] = useState(0);
   const locale = localeSignal.value;
 
-  /* i18n: Label used in the counter button */
-  const counterLabel = t("Count is {count}", { count });
+  const gender = t.select(
+    "gender",
+    {
+      female: "I am a female",
+      male: "I am a male",
+      other: "Undisclosed",
+    },
+    { gender: "other" },
+  );
+
+  const counterLabel = t.plural(
+    "count",
+    {
+      one: "You have {count} item in your cart",
+      other: "You have {count} items in your cart",
+      "=0": "Your cart is empty",
+      "=3": "",
+    },
+    { count },
+  );
 
   return (
     <>
@@ -41,6 +59,7 @@ function App() {
         </select>
 
         <p>{t("Edit {file} and save to test HMR", { file: "src/App.tsx" })}</p>
+        <p>{gender}</p>
       </div>
       <p className="read-the-docs">
         {t("Click on the {vite} and {react} logos to learn more", {

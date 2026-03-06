@@ -1,36 +1,63 @@
 {
-  "name": "vite-gringo",
-  "private": true,
-  "version": "0.0.0",
+  "name": "hablas",
+  "version": "0.1.0",
+  "description": "Vite-first i18n extraction plugin with virtual runtime modules and ICU-aware plural/select helpers.",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "types",
+    "README.md"
+  ],
   "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./vite": {
+      "types": "./types/vite.d.ts",
+      "import": "./dist/vite/index.js",
+      "require": "./dist/vite/index.cjs"
+    },
+    "./runtime": {
+      "types": "./types/runtime.d.ts",
+      "import": "./dist/runtime/index.js",
+      "require": "./dist/runtime/index.cjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "eslint .",
-    "preview": "vite preview"
+    "build": "bunchee && node ./scripts/postbuild-types.mjs",
+    "lint": "oxlint --react-plugin --vitest-plugin src tests examples scripts README.md package.json vitest.config.ts .oxlintrc.json .oxfmtrc.json tsconfig.json",
+    "lint:fix": "oxlint --react-plugin --vitest-plugin --fix src tests examples scripts README.md package.json vitest.config.ts .oxlintrc.json .oxfmtrc.json tsconfig.json",
+    "format": "oxfmt --check src tests examples scripts README.md package.json vitest.config.ts .oxlintrc.json .oxfmtrc.json tsconfig.json",
+    "format:write": "oxfmt src tests examples scripts README.md package.json vitest.config.ts .oxlintrc.json .oxfmtrc.json tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@ai-sdk/gateway": "^3.0.66",
     "@noble/hashes": "^2.0.1",
-    "@preact/signals-react": "^3.9.0",
     "ai": "^6.0.116",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.1",
-    "@preact/signals-react-transform": "^0.8.1",
     "@types/node": "^24.10.1",
-    "@types/react": "^19.2.7",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^5.1.1",
-    "eslint": "^9.39.1",
-    "eslint-plugin-react-hooks": "^7.0.1",
-    "eslint-plugin-react-refresh": "^0.4.24",
-    "globals": "^16.5.0",
+    "bunchee": "^6.6.0",
+    "oxfmt": "^0.36.0",
+    "oxlint": "^1.51.0",
     "typescript": "~5.9.3",
-    "typescript-eslint": "^8.48.0",
-    "vite": "^7.3.1"
+    "vitest": "^3.2.4"
+  },
+  "peerDependencies": {
+    "vite": "^7.0.0"
   }
 }

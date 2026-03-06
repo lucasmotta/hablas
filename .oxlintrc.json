@@ -1,0 +1,8 @@
+{
+  "plugins": ["typescript", "vitest"],
+  "ignorePatterns": ["dist/**", "node_modules/**", "examples/**/dist/**"],
+  "rules": {
+    "no-console": "off",
+    "typescript-eslint/triple-slash-reference": "off"
+  }
+}

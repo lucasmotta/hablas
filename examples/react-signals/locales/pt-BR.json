@@ -1,0 +1,12 @@
+{
+  "1ZgrhW": "Perfil",
+  "b7Jdac": "{notifications, plural, =0 {Nenhuma notificação não lida.} one {{notifications} notificação não lida.} other {{notifications} notificações não lidas.}}",
+  "b9nYjc": "Demo do carrinho Hablas",
+  "NAidKb": "Notificações",
+  "Nl2ajr": "{count, plural, =0 {Seu carrinho está vazio.} one {Você tem {count} item no carrinho.} other {Você tem {count} itens no carrinho.}}",
+  "O5uxiM": "{role, select, admin {Bem-vindo de volta, admin.} member {Bem-vindo de volta.} other {Bem-vindo de volta.}}",
+  "oAAo/M": "Idioma atual: {locale}",
+  "wkXaPO": "Um exemplo pequeno com plural e mensagens por perfil.",
+  "y1Z3or": "Idioma",
+  "yNmV/R": "Itens"
+}

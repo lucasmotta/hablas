@@ -1,0 +1,12 @@
+{
+  "1ZgrhW": "Rôle",
+  "b7Jdac": "{notifications, plural, =0 {Aucune notification non lue.} one {{notifications} notification non lue.} other {{notifications} notifications non lues.}}",
+  "b9nYjc": "Démo panier Hablas",
+  "NAidKb": "Notifications",
+  "Nl2ajr": "{count, plural, =0 {Votre panier est vide.} one {Vous avez {count} article dans votre panier.} other {Vous avez {count} articles dans votre panier.}}",
+  "O5uxiM": "{role, select, admin {Bon retour, admin.} member {Bon retour.} other {Bon retour.}}",
+  "oAAo/M": "Langue active : {locale}",
+  "wkXaPO": "Un petit exemple avec pluriels et messages selon le rôle.",
+  "y1Z3or": "Langue",
+  "yNmV/R": "Articles"
+}

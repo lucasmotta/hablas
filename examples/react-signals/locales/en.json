@@ -1,0 +1,12 @@
+{
+  "1ZgrhW": "Role",
+  "b7Jdac": "{notifications, plural, =0 {No unread notifications.} one {{notifications} unread notification.} other {{notifications} unread notifications.}}",
+  "b9nYjc": "Hablas cart demo",
+  "NAidKb": "Notifications",
+  "Nl2ajr": "{count, plural, =0 {Your cart is empty.} one {You have {count} item in your cart.} other {You have {count} items in your cart.}}",
+  "O5uxiM": "{role, select, admin {Welcome back, admin.} member {Welcome back.} other {Welcome back.}}",
+  "oAAo/M": "Current locale: {locale}",
+  "wkXaPO": "A tiny example showing plural and role-aware messages.",
+  "y1Z3or": "Language",
+  "yNmV/R": "Items"
+}

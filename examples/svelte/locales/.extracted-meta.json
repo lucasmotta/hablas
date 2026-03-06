@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "entries": {
+    "1ZgrhW": {
+      "sourceMessage": "Role",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 52,
+          "column": 10
+        }
+      ]
+    },
+    "b7Jdac": {
+      "sourceMessage": "{notifications, plural, =0 {No unread notifications.} one {{notifications} unread notification.} other {{notifications} unread notifications.}}",
+      "placeholders": [
+        "notifications"
+      ],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 36,
+          "column": 10
+        }
+      ]
+    },
+    "b9nYjc": {
+      "sourceMessage": "Hablas cart demo",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 4,
+          "column": 10
+        }
+      ]
+    },
+    "NAidKb": {
+      "sourceMessage": "Notifications",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 60,
+          "column": 10
+        }
+      ]
+    },
+    "Nl2ajr": {
+      "sourceMessage": "{count, plural, =0 {Your cart is empty.} one {You have {count} item in your cart.} other {You have {count} items in your cart.}}",
+      "placeholders": [
+        "count"
+      ],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 24,
+          "column": 10
+        }
+      ]
+    },
+    "O5uxiM": {
+      "sourceMessage": "{role, select, admin {Welcome back, admin.} member {Welcome back.} other {Welcome back.}}",
+      "placeholders": [
+        "role"
+      ],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 12,
+          "column": 10
+        }
+      ]
+    },
+    "oAAo/M": {
+      "sourceMessage": "Current locale: {locale}",
+      "placeholders": [
+        "locale"
+      ],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 64,
+          "column": 10
+        }
+      ]
+    },
+    "wkXaPO": {
+      "sourceMessage": "A tiny example showing plural and role-aware messages.",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 8,
+          "column": 10
+        }
+      ]
+    },
+    "y1Z3or": {
+      "sourceMessage": "Language",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 48,
+          "column": 10
+        }
+      ]
+    },
+    "yNmV/R": {
+      "sourceMessage": "Items",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/messages.ts",
+          "line": 56,
+          "column": 10
+        }
+      ]
+    }
+  }
+}

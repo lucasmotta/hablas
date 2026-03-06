@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "entries": {
+    "1ZgrhW": {
+      "sourceMessage": "Role",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 74,
+          "column": 18
+        }
+      ]
+    },
+    "b7Jdac": {
+      "sourceMessage": "{notifications, plural, =0 {No unread notifications.} one {{notifications} unread notification.} other {{notifications} unread notifications.}}",
+      "placeholders": [
+        "notifications"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 37,
+          "column": 32
+        }
+      ]
+    },
+    "b9nYjc": {
+      "sourceMessage": "Hablas cart demo",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 51,
+          "column": 14
+        }
+      ]
+    },
+    "NAidKb": {
+      "sourceMessage": "Notifications",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 103,
+          "column": 18
+        }
+      ]
+    },
+    "Nl2ajr": {
+      "sourceMessage": "{count, plural, =0 {Your cart is empty.} one {You have {count} item in your cart.} other {You have {count} items in your cart.}}",
+      "placeholders": [
+        "count"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 27,
+          "column": 23
+        }
+      ]
+    },
+    "O5uxiM": {
+      "sourceMessage": "{role, select, admin {Welcome back, admin.} member {Welcome back.} other {Welcome back.}}",
+      "placeholders": [
+        "role"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 17,
+          "column": 25
+        }
+      ]
+    },
+    "oAAo/M": {
+      "sourceMessage": "Current locale: {locale}",
+      "placeholders": [
+        "locale"
+      ],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 117,
+          "column": 13
+        }
+      ]
+    },
+    "wkXaPO": {
+      "sourceMessage": "A tiny example showing plural and role-aware messages.",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 52,
+          "column": 31
+        }
+      ]
+    },
+    "y1Z3or": {
+      "sourceMessage": "Language",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 58,
+          "column": 18
+        }
+      ]
+    },
+    "yNmV/R": {
+      "sourceMessage": "Items",
+      "placeholders": [],
+      "references": [
+        {
+          "file": "src/App.tsx",
+          "line": 90,
+          "column": 18
+        }
+      ]
+    }
+  }
+}

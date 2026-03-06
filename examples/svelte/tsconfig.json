@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "baseUrl": ".",
+    "paths": {
+      "virtual:i18n": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-react": ["./node_modules/hablas/types/virtual-i18n-react.d.ts"],
+      "virtual:i18n-react-signals": ["./node_modules/hablas/types/virtual-i18n-react-signals.d.ts"],
+      "virtual:i18n-preact": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-vue": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-svelte": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-solid": ["./node_modules/hablas/types/virtual-i18n.d.ts"]
+    },
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client", "svelte"]
+  },
+  "include": ["src"]
+}

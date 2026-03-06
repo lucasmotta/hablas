@@ -1,222 +1,167 @@
-# Vite Extracted i18n Plugin
+# hablas
 
-This project includes a Vite plugin that extracts literal-first translation calls and exposes a Vite-native consumer runtime via `virtual:i18n`.
+`hablas` is a Vite-first i18n package that combines:
 
-## Highlights
+- extraction/sync plugin (`hablas/vite`)
+- virtual runtime modules (`virtual:i18n` + framework adapters)
+- ICU-aware helpers for plural and select (`t.plural`, `t.select`)
 
-- Extracts `t('...')` calls where the first argument is a static string literal.
-- Generates deterministic keys using FormatJS-style hashing: `[sha512:contenthash:base64:6]`.
-- Syncs `locales/*.json` on startup and on file changes.
-- Adds missing keys and removes unused keys.
-- Backfills new or empty locale files with empty values (`""`) for non-source locales.
-- Exposes a callable virtual runtime (`virtual:i18n`) with async locale switching.
-- Lazy-loads non-default locale dictionaries on demand.
-- Pushes locale HMR updates to the browser without full reload for regular dictionary edits.
-- Exposes adapter modules for React, React Signals, Preact, Vue, Svelte, and Solid.
+It is designed for fast DX during development: add messages in code, keep locale files synced, and consume translations through a single runtime API.
 
-## Plugin setup
+## Why hablas
 
-Configured in `vite.config.ts`:
+- Vite-native virtual modules for app consumption.
+- Deterministic message keys based on source content hash.
+- Locale file sync on startup and watch.
+- Supports ICU plural/select flows and exact matches (`=0`, `=1`, ...).
+- Optional AI autofill for empty locale entries.
+- Framework adapters for React, React Signals, Preact, Vue, Svelte, and Solid.
+
+## Install
+
+```bash
+npm i hablas
+# or
+pnpm add hablas
+# or
+bun add hablas
+```
+
+## Basic Setup
 
 ```ts
-import { extractedI18nPlugin } from './plugins/extracted-i18n'
+// vite.config.ts
+import { defineConfig } from "vite"
+import react from "@vitejs/plugin-react"
+import { extractedI18nPlugin } from "hablas/vite"
 
-extractedI18nPlugin({
-  localesDir: 'locales',
-  sourceLocale: 'en',
-  defaultLocale: 'en',
-  include: ['src/**/*.{js,jsx,ts,tsx}'],
-  removeUnused: true,
-  autoTranslate: false, // or { aiGatewayApiKey, aiModel }
-  descriptionTag: 'i18n',
-  debounceMs: 120,
-  verbose: true,
+export default defineConfig({
+  plugins: [
+    react(),
+    extractedI18nPlugin({
+      localesDir: "locales",
+      sourceLocale: "en",
+      defaultLocale: "en",
+      include: ["src/**/*.{ts,tsx}"],
+      removeUnused: true,
+      verbose: true,
+    }),
+  ],
 })
 ```
 
-## Auto-translation
+## Runtime Usage
 
-Enable auto-translation with:
+```ts
+import { t } from "virtual:i18n"
+
+t("Hello {name}", { name: "Lucas" })
+
+t.plural(
+  "count",
+  {
+    "=0": "Your cart is empty.",
+    one: "You have {count} item.",
+    other: "You have {count} items.",
+  },
+  { count: 3 }
+)
+
+t.select(
+  "role",
+  {
+    admin: "Welcome back, admin.",
+    other: "Welcome back.",
+  },
+  { role: "admin" }
+)
+
+await t.setLocale("fr")
+```
+
+For TypeScript, add a `paths` mapping (TypeScript does not resolve `virtual:*` specifiers by default):
+
+```ts
+// tsconfig.json
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "virtual:i18n": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-react": ["./node_modules/hablas/types/virtual-i18n-react.d.ts"],
+      "virtual:i18n-react-signals": [
+        "./node_modules/hablas/types/virtual-i18n-react-signals.d.ts"
+      ],
+      "virtual:i18n-preact": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-vue": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-svelte": ["./node_modules/hablas/types/virtual-i18n.d.ts"],
+      "virtual:i18n-solid": ["./node_modules/hablas/types/virtual-i18n.d.ts"]
+    }
+  }
+}
+```
+
+And include:
+
+```ts
+/// <reference types="hablas" />
+```
+
+### Adapter imports
+
+- `virtual:i18n-react`
+- `virtual:i18n-react-signals`
+- `virtual:i18n-preact`
+- `virtual:i18n-vue`
+- `virtual:i18n-svelte`
+- `virtual:i18n-solid`
+
+## Auto-Translate (optional)
 
 ```ts
 extractedI18nPlugin({
   // ...
   autoTranslate: {
-    aiGatewayApiKey: env.AI_GATEWAY_API_KEY,
-    aiModel: env.AI_MODEL,
+    aiGatewayApiKey: process.env.AI_GATEWAY_API_KEY!,
+    aiModel: process.env.AI_MODEL!,
   },
 })
 ```
 
-`false` is the default and disables auto-translation.
+Notes:
 
-Example with Vite `loadEnv`:
+- Skipped when `CI=true` or `CI=1`.
+- Only fills missing/empty locale values.
+- Preserves placeholders and ICU structures.
 
-```ts
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), '')
-
-  return {
-    plugins: [
-      extractedI18nPlugin({
-        // ...
-        autoTranslate:
-          env.AI_GATEWAY_API_KEY && env.AI_MODEL
-            ? {
-                aiGatewayApiKey: env.AI_GATEWAY_API_KEY,
-                aiModel: env.AI_MODEL,
-              }
-            : false,
-      }),
-    ],
-  }
-})
-```
-
-Behavior:
-
-- Runs in dev and build.
-- Skips when `CI` is `"true"` or `"1"`.
-- Translates all non-source locales.
-- On process startup (dev) and on build, scans all locales and fills any empty/missing values.
-- Uses changed source keys plus new-locale backfill keys.
-- Never overwrites non-empty locale values.
-- Uses per-locale chunked requests (120 items per chunk, concurrency 2).
-- Enforces placeholder preservation (for example `{name}`).
-
-## Virtual runtime API
-
-```ts
-import { t } from 'virtual:i18n'
-
-t('Hello {name}', { name: 'Lucas' })
-t.plural(
-  'count',
-  {
-    one: 'You have {count} item',
-    other: 'You have {count} items',
-  },
-  { count: 2 },
-)
-t.select(
-  'role',
-  {
-    admin: 'Welcome back, admin',
-    other: 'Welcome back',
-  },
-  { role: 'admin' },
-)
-
-await t.preload('pt')
-await t.setLocale('pt')
-
-const locale = t.getLocale()
-const locales = t.getAvailableLocales()
-
-const unsubscribe = t.subscribe(() => {
-  console.log('locale changed', t.getSnapshot())
-})
-unsubscribe()
-```
-
-Behavior:
-
-- `t(...)` is synchronous.
-- `virtual:i18n` accepts placeholder values as primitives or functions that return strings.
-- `t.plural(...)` and `t.select(...)` compile to ICU message format and share the same extraction/lookup pipeline.
-- `setLocale` is async and atomic (UI notifications happen after dictionary load + swap).
-- Fallback chain is: active locale dictionary -> source locale dictionary -> original message literal.
-- On `setLocale` load failure, locale remains unchanged and the promise rejects.
-
-## Adapter modules
-
-Use framework-specific wrappers when you want automatic reactivity:
-
-- `virtual:i18n/react`
-- `virtual:i18n/react-signals`
-- `virtual:i18n/preact`
-- `virtual:i18n/vue`
-- `virtual:i18n/svelte`
-- `virtual:i18n/solid`
-
-Full adapter documentation: [docs/adapters/README.md](./docs/adapters/README.md)
-
-React example:
-
-```tsx
-import { useI18n } from 'virtual:i18n/react'
-
-function Component() {
-  const { t, locale, setLocale } = useI18n()
-
-  return (
-    <button onClick={() => void setLocale(locale === 'en' ? 'fr' : 'en')}>
-      {t('Switch locale')}
-    </button>
-  )
-}
-```
-
-React Signals (no hook) example:
-
-```tsx
-import { availableLocales, localeSignal, t } from 'virtual:i18n/react-signals'
-
-function Component() {
-  const locale = localeSignal.value
-
-  return (
-    <>
-      <p>{t('Current locale: {locale}', { locale })}</p>
-      <select value={locale} onChange={(event) => void t.setLocale(event.target.value)}>
-        {availableLocales.map((candidate) => (
-          <option key={candidate} value={candidate}>
-            {candidate}
-          </option>
-        ))}
-      </select>
-    </>
-  )
-}
-```
-
-To make `.value` reads reactive without `useSignals`, enable the transform plugin in React:
-
-```ts
-import react from '@vitejs/plugin-react'
-
-react({
-  babel: {
-    plugins: ['module:@preact/signals-react-transform'],
-  },
-})
-```
-
-## Description metadata
-
-Use a leading comment right above a `t(...)` call:
-
-```ts
-/* i18n: Label used in checkout total button */
-const label = t('Checkout total')
-```
-
-The description is saved in `locales/.extracted-meta.json`.
-
-## HMR behavior
-
-- Editing an active locale file updates rendered strings via live patch + notify.
-- Editing an inactive locale file updates cache but does not notify current subscribers.
-- Adding/removing locale files triggers virtual module invalidation and reload.
-
-## Data files
-
-- `locales/<locale>.json`
-- `locales/.extracted-meta.json`
-
-## Run
+## Development
 
 ```bash
-bun install
-bun run dev
+npm run build
+npm run lint
+npm run format
+npm run test
+```
+
+## Examples
+
+Three Vite examples are included in `examples/`:
+
+- `examples/react-hook`
+- `examples/react-signals`
+- `examples/svelte`
+
+Each example uses the same UI/content with locales:
+
+- `en`
+- `fr`
+- `pt-BR`
+- `ru-RU`
+
+Run one example:
+
+```bash
+cd examples/react-hook
+npm install
+npm run dev
 ```
